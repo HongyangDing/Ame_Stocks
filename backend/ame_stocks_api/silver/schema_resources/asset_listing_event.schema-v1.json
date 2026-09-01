@@ -1,0 +1,412 @@
+{
+  "columns": [
+    {
+      "arrow_type": "string",
+      "description": "Stable provider event-group ID derived from exact ticker and listing_date; provider variants share this ID.",
+      "name": "listing_event_id",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Content ID of the complete provider row payload, independent of capture path and request time.",
+      "name": "listing_event_version_id",
+      "nullable": false
+    },
+    {
+      "arrow_type": "int64",
+      "description": "Number of distinct provider payload versions in the listing event group.",
+      "name": "provider_variant_count",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "unique, primary_exchange_only_variant, or multiple_provider_versions.",
+      "name": "provider_variant_status",
+      "nullable": false
+    },
+    {
+      "arrow_type": "boolean",
+      "description": "One deterministic representative for listing-age use when variants are unique or differ only by exchange code.",
+      "name": "listing_age_representative",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Exact provider ticker without normalization.",
+      "name": "ticker",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Exact provider issuer name.",
+      "name": "issuer_name",
+      "nullable": false
+    },
+    {
+      "arrow_type": "date32",
+      "description": "Provider announced date when present.",
+      "name": "announced_date",
+      "nullable": true
+    },
+    {
+      "arrow_type": "date32",
+      "description": "Provider listing date used to derive listing age at factor-read time.",
+      "name": "listing_date",
+      "nullable": false
+    },
+    {
+      "arrow_type": "date32",
+      "description": "Provider last_updated calendar date from the captured snapshot.",
+      "name": "last_updated",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Exact provider IPO status from the captured snapshot.",
+      "name": "ipo_status",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Exact provider primary exchange code.",
+      "name": "primary_exchange",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Exact provider security type code.",
+      "name": "security_type",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Exact provider security description.",
+      "name": "security_description",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Provider currency code when present.",
+      "name": "currency_code",
+      "nullable": true
+    },
+    {
+      "arrow_type": "float64",
+      "description": "Provider final issue price when present; retrospective evidence only.",
+      "name": "final_issue_price",
+      "nullable": true
+    },
+    {
+      "arrow_type": "float64",
+      "description": "Provider highest offer price when present; retrospective evidence only.",
+      "name": "highest_offer_price",
+      "nullable": true
+    },
+    {
+      "arrow_type": "float64",
+      "description": "Provider lowest offer price when present; retrospective evidence only.",
+      "name": "lowest_offer_price",
+      "nullable": true
+    },
+    {
+      "arrow_type": "int64",
+      "description": "Provider lot size when present.",
+      "name": "lot_size",
+      "nullable": true
+    },
+    {
+      "arrow_type": "int64",
+      "description": "Provider minimum shares offered when present.",
+      "name": "min_shares_offered",
+      "nullable": true
+    },
+    {
+      "arrow_type": "int64",
+      "description": "Provider maximum shares offered when present.",
+      "name": "max_shares_offered",
+      "nullable": true
+    },
+    {
+      "arrow_type": "int64",
+      "description": "Provider shares outstanding when present.",
+      "name": "shares_outstanding",
+      "nullable": true
+    },
+    {
+      "arrow_type": "float64",
+      "description": "Provider total offer size when present; retrospective evidence only.",
+      "name": "total_offer_size",
+      "nullable": true
+    },
+    {
+      "arrow_type": "string",
+      "description": "Provider ISIN when present.",
+      "name": "isin",
+      "nullable": true
+    },
+    {
+      "arrow_type": "string",
+      "description": "Provider US security code when present.",
+      "name": "us_code",
+      "nullable": true
+    },
+    {
+      "arrow_type": "json_string",
+      "description": "Canonical JSON of the complete provider row, retaining fields introduced after this schema.",
+      "name": "source_payload_json",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "matched_s7_alias, unresolved_in_s7, ambiguous_s7_alias, ineligible_s7_alias, before_s7_coverage, or after_s7_cutoff.",
+      "name": "identity_binding_status",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "S7.5 canonical asset foreign key only for one exact eligible alias match.",
+      "name": "asset_id",
+      "nullable": true
+    },
+    {
+      "arrow_type": "string",
+      "description": "Canonical Composite FIGI inherited from the exact S7.5 alias match.",
+      "name": "canonical_composite_figi",
+      "nullable": true
+    },
+    {
+      "arrow_type": "string",
+      "description": "Canonical share-class foreign key inherited from the exact S7.5 alias match.",
+      "name": "share_class_id",
+      "nullable": true
+    },
+    {
+      "arrow_type": "string",
+      "description": "Canonical Share Class FIGI inherited from the exact S7.5 alias match.",
+      "name": "canonical_share_class_figi",
+      "nullable": true
+    },
+    {
+      "arrow_type": "string",
+      "description": "Canonical issuer foreign key inherited from the exact S7.5 alias match.",
+      "name": "issuer_id",
+      "nullable": true
+    },
+    {
+      "arrow_type": "string",
+      "description": "Exact stable alias segment inherited from S7.5.",
+      "name": "alias_segment_id",
+      "nullable": true
+    },
+    {
+      "arrow_type": "string",
+      "description": "Exact terminal alias resolution version inherited from S7.5.",
+      "name": "alias_resolution_version_id",
+      "nullable": true
+    },
+    {
+      "arrow_type": "date32",
+      "description": "S7.5 identity evidence availability for the exact matched alias.",
+      "name": "identity_evidence_available_session",
+      "nullable": true
+    },
+    {
+      "arrow_type": "boolean",
+      "description": "Identity-layer research prerequisite; it is not final tradability and requires one exact eligible S7.5 alias.",
+      "name": "research_identity_eligible",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Fixed retrospective_provider_listing_snapshot_not_historical_vintage_v1.",
+      "name": "listing_event_time_scope",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Fixed retrospective_offer_terms_snapshot_not_point_in_time_v1.",
+      "name": "offer_terms_time_scope",
+      "nullable": false
+    },
+    {
+      "arrow_type": "boolean",
+      "description": "Always false until an independently historical offer-term evidence source is approved.",
+      "name": "offer_terms_factor_eligible",
+      "nullable": false
+    },
+    {
+      "arrow_type": "timestamp_ns_utc",
+      "description": "Earliest immutable Bronze manifest completion that carried this exact provider payload.",
+      "name": "source_first_capture_at_utc",
+      "nullable": false
+    },
+    {
+      "arrow_type": "timestamp_ns_utc",
+      "description": "Latest immutable Bronze manifest completion that carried this exact provider payload.",
+      "name": "source_latest_capture_at_utc",
+      "nullable": false
+    },
+    {
+      "arrow_type": "date32",
+      "description": "First XNYS open after the earliest source capture.",
+      "name": "source_available_session",
+      "nullable": false
+    },
+    {
+      "arrow_type": "date32",
+      "description": "First session on which this materialized S8 event and any matched identity may be used as-known.",
+      "name": "event_available_session",
+      "nullable": false
+    },
+    {
+      "arrow_type": "int64",
+      "description": "Number of exact Bronze occurrences carrying this identical provider payload.",
+      "name": "source_observation_count",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Digest of every exact source occurrence listed by the release lineage artifact.",
+      "name": "source_observation_set_digest",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Request ID of the earliest exact source occurrence.",
+      "name": "source_request_id",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Manifest path of the earliest exact source occurrence.",
+      "name": "source_manifest_path",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Manifest SHA-256 of the earliest exact source occurrence.",
+      "name": "source_manifest_sha256",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Compressed page path of the earliest exact source occurrence.",
+      "name": "source_artifact_path",
+      "nullable": false
+    },
+    {
+      "arrow_type": "string",
+      "description": "Compressed page SHA-256 of the earliest exact source occurrence.",
+      "name": "source_artifact_sha256",
+      "nullable": false
+    },
+    {
+      "arrow_type": "int64",
+      "description": "Page sequence of the earliest exact source occurrence.",
+      "name": "source_page_sequence",
+      "nullable": false
+    },
+    {
+      "arrow_type": "int64",
+      "description": "Zero-based row ordinal within the earliest exact source page.",
+      "name": "source_row_ordinal",
+      "nullable": false
+    }
+  ],
+  "contract_id": "129dc7d06a872e5c023b548f2a6aa92648758ab83d65715da7cf32dbb9fd02d8",
+  "contract_schema_version": 1,
+  "description": "Provider IPO and listing-event versions with exact S7.5 identity binding and separated retrospective availability semantics.",
+  "domain": "identity",
+  "grain": "One distinct provider payload version per listing_event_id and listing_event_version_id; exact duplicate captures are collapsed with complete source lineage.",
+  "partition_by": [],
+  "primary_key": [
+    "listing_event_id",
+    "listing_event_version_id"
+  ],
+  "qa_rules": [
+    {
+      "check_id": "duplicate_listing_event_version_rows",
+      "description": "The event/version primary key must be unique after exact source-occurrence collapse.",
+      "failure_status": "failed",
+      "limit": 0.0,
+      "metric": "numerator",
+      "operator": "eq",
+      "severity": "critical"
+    },
+    {
+      "check_id": "eligible_missing_identity_rows",
+      "description": "Research-identity-eligible rows must carry one complete exact S7.5 asset and alias link.",
+      "failure_status": "failed",
+      "limit": 0.0,
+      "metric": "numerator",
+      "operator": "eq",
+      "severity": "critical"
+    },
+    {
+      "check_id": "multiple_listing_age_representative_rows",
+      "description": "Each event group may expose at most one listing-age representative.",
+      "failure_status": "failed",
+      "limit": 0.0,
+      "metric": "numerator",
+      "operator": "eq",
+      "severity": "critical"
+    },
+    {
+      "check_id": "availability_order_violation_rows",
+      "description": "S8 event availability must not precede source capture or matched identity evidence.",
+      "failure_status": "failed",
+      "limit": 0.0,
+      "metric": "numerator",
+      "operator": "eq",
+      "severity": "critical"
+    },
+    {
+      "check_id": "offer_terms_factor_eligible_rows",
+      "description": "Captured offer terms cannot be promoted to point-in-time factors by S8.",
+      "failure_status": "failed",
+      "limit": 0.0,
+      "metric": "numerator",
+      "operator": "eq",
+      "severity": "critical"
+    },
+    {
+      "check_id": "unresolved_identity_rows",
+      "description": "Unresolved events remain visible and research-ineligible; their count is review information.",
+      "failure_status": "warning",
+      "limit": 0.0,
+      "metric": "numerator",
+      "operator": "eq",
+      "severity": "low"
+    },
+    {
+      "check_id": "provider_variant_group_rows",
+      "description": "Provider event groups with multiple payload versions remain visible for bounded review.",
+      "failure_status": "warning",
+      "limit": 0.0,
+      "metric": "numerator",
+      "operator": "eq",
+      "severity": "low"
+    },
+    {
+      "check_id": "offer_price_order_anomaly_rows",
+      "description": "Rows with complete low/final/high prices should satisfy low <= final <= high.",
+      "failure_status": "warning",
+      "limit": 0.0,
+      "metric": "numerator",
+      "operator": "eq",
+      "severity": "low"
+    }
+  ],
+  "schema_version": 1,
+  "sort_by": [
+    "listing_date",
+    "ticker",
+    "listing_event_id",
+    "listing_event_version_id"
+  ],
+  "source_datasets": [
+    "ipos",
+    "ticker_alias"
+  ],
+  "table": "asset_listing_event"
+}

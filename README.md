@@ -7,8 +7,8 @@ can be inspected and reproduced.
 ## Current milestone
 
 The project has passed the **Bronze data checkpoint** for the catalog frozen on 2026-07-12 and is
-now at **Silver Phase 2 with S1–S7 complete and the S7.5 identity bedrock factor-ready; S8 has not
-started**:
+now at **Silver Phase 2 with S1–S7 complete, the S7.5 identity bedrock factor-ready, and the S8 IPO
+event builder ready for its first formal remote release**:
 
 - ten years of full-market minute/day aggregate Flat Files and 29 required REST research
   datasets (31 dataset families in total) are stored immutably on the remote data volume;
@@ -127,7 +127,10 @@ canonical identity split and the exact SOR/XZO/ANABV relation registries are doc
 [docs/silver-s7-identity-relation-registry-design.md](docs/silver-s7-identity-relation-registry-design.md).
 `backtest_identity_eligible` remains only the identity-layer prerequisite for opening a position;
 security type, price/liquidity, entitlement/corporate-action, and strategy policy still determine
-final tradability. S8 `ipos` may now consume the explicit S7.5 marker, but S8 has not been run.
+final tradability. S8 `ipos` now has a small, single-command `asset_listing_event` implementation
+documented in [docs/silver-s8-ipos.md](docs/silver-s8-ipos.md). It consumes an immutable S7.5 marker,
+preserves unresolved events as research-ineligible, and derives listing age only at factor read time;
+the formal remote S8 release is created only by `ame-silver-ipos build`.
 For S4, the approved schemas are loaded by
 [asset_contract.py](backend/ame_stocks_api/silver/asset_contract.py); the manifest-bound reader and
 session-bounded pure transform live in
