@@ -717,15 +717,15 @@ def _normalize_ipo_row(row: Mapping[str, object]) -> tuple[Mapping[str, object],
         raise S8IpoError(f"IPO source row is missing required fields: {missing}")
     payload_json = _canonical_json(dict(row)).decode("utf-8").rstrip("\n")
     normalized: dict[str, object] = {
-        "ticker": _required_text(row.get("ticker"), "ticker"),
-        "issuer_name": _required_text(row.get("issuer_name"), "issuer_name"),
+        "ticker": _key_text(row.get("ticker"), "ticker"),
+        "issuer_name": _provider_text(row.get("issuer_name"), "issuer_name"),
         "announced_date": _optional_date(row.get("announced_date"), "announced_date"),
         "listing_date": _iso_date(row.get("listing_date"), "listing_date"),
         "last_updated": _iso_date(row.get("last_updated"), "last_updated"),
-        "ipo_status": _required_text(row.get("ipo_status"), "ipo_status"),
-        "primary_exchange": _required_text(row.get("primary_exchange"), "primary_exchange"),
-        "security_type": _required_text(row.get("security_type"), "security_type"),
-        "security_description": _required_text(
+        "ipo_status": _key_text(row.get("ipo_status"), "ipo_status"),
+        "primary_exchange": _key_text(row.get("primary_exchange"), "primary_exchange"),
+        "security_type": _key_text(row.get("security_type"), "security_type"),
+        "security_description": _provider_text(
             row.get("security_description"), "security_description"
         ),
     }
@@ -1424,16 +1424,24 @@ def _utc_datetime(value: object, label: str) -> datetime:
     return parsed.astimezone(UTC)
 
 
-def _required_text(value: object, label: str) -> str:
+def _key_text(value: object, label: str) -> str:
     if not isinstance(value, str) or not value or value != value.strip():
         raise S8IpoError(f"IPO {label} is missing, blank, or padded")
+    return value
+
+
+def _provider_text(value: object, label: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise S8IpoError(f"IPO {label} is missing or blank")
     return value
 
 
 def _optional_text(value: object, label: str) -> str | None:
     if value is None:
         return None
-    return _required_text(value, label)
+    if not isinstance(value, str):
+        raise S8IpoError(f"IPO {label} must be text when present")
+    return value
 
 
 def _optional_float(value: object, label: str) -> float | None:

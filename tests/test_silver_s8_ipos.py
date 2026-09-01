@@ -182,6 +182,8 @@ def test_build_real_provider_shape_preserves_variants_and_unresolved_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     aaa = _row("AAA", "2024-02-01")
+    aaa["issuer_name"] = "AAA Holdings Inc "
+    aaa["security_description"] = "Common Stock "
     aaa_variant = dict(aaa, primary_exchange="OTCM")
     missing = _row("MISS", "2024-03-01")
     _write_manifest(
@@ -205,6 +207,8 @@ def test_build_real_provider_shape_preserves_variants_and_unresolved_rows(
     assert {row["provider_variant_status"] for row in aaa_rows} == {"primary_exchange_only_variant"}
     assert sum(row["listing_age_representative"] for row in aaa_rows) == 1
     assert all(row["research_identity_eligible"] for row in aaa_rows)
+    assert {row["issuer_name"] for row in aaa_rows} == {"AAA Holdings Inc "}
+    assert {row["security_description"] for row in aaa_rows} == {"Common Stock "}
     miss = next(row for row in rows if row["ticker"] == "MISS")
     assert miss["source_observation_count"] == 2
     assert miss["identity_binding_status"] == "unresolved_in_s7"
