@@ -7,8 +7,8 @@ can be inspected and reproduced.
 ## Current milestone
 
 The project has passed the **Bronze data checkpoint** for the catalog frozen on 2026-07-12 and is
-now at **Silver Phase 2 with S1–S8 complete and the S7.5 identity bedrock plus S8 IPO event layer
-factor-ready**:
+now at **Silver Phase 3 with S1–S10 complete and the S7.5 identity bedrock plus IPO, split, and
+dividend event layers factor-ready**:
 
 - ten years of full-market minute/day aggregate Flat Files and 29 required REST research
   datasets (31 dataset families in total) are stored immutably on the remote data volume;
@@ -64,6 +64,12 @@ factor-ready**:
   research-ineligible. All Critical QA checks are zero, the exact replay and idempotent rerun passed,
   and release `34060b09bfdb3712f4676bb223a359c89dbbadf0fe494ddf028391ccd937159b`
   is exposed by the independent `S8_IPOS_COMPLETE.json` marker.
+- S9/S10 jointly published 26,337 split events and 710,559 dividend events as two event-grain
+  Parquet tables. Independent split ratios yield 2,985 exact-identity adjustment candidates; USD
+  cash events yield 239,164 total-return candidates. All Critical QA checks are zero, known provider
+  date/currency/identity findings remain nonblocking diagnostics, and independent exact replay passed.
+  Atomic release `f3f6df50d6234759da08c8851be755d2fca2ab503734b5476abc286bbc1bdd4a`
+  is exposed by `S9_S10_COMPLETE.json` with state `factor_ready_for_s11`.
 
 The final strict full audit is
 `/mnt/HC_Volume_106309665/american_stocks/manifests/audits/bronze/full-2026-07-12-v9.json`
@@ -138,7 +144,11 @@ final tradability. S8 `ipos` now has a small, single-command `asset_listing_even
 documented in [docs/silver-s8-ipos.md](docs/silver-s8-ipos.md). It consumes an immutable S7.5 marker,
 preserves unresolved events as research-ineligible, and derives listing age only at factor read time;
 the formal remote S8 release is factor-ready and future source additions use the same
-`ame-silver-ipos build` command.
+`ame-silver-ipos build` command. S9/S10 use the equally small
+`ame-silver-corporate-actions build` entry point documented in
+[docs/silver-s9-s10-corporate-actions.md](docs/silver-s9-s10-corporate-actions.md). The combined
+release preserves provider revisions and unresolved events, calculates split event ratios
+independently, and exposes only exact-identity USD cash events as S15 total-return candidates.
 For S4, the approved schemas are loaded by
 [asset_contract.py](backend/ame_stocks_api/silver/asset_contract.py); the manifest-bound reader and
 session-bounded pure transform live in

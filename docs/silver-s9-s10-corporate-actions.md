@@ -37,6 +37,23 @@ silver/schema=v1/corporate_actions/split_event/build_id=<id>/part-000.parquet
 silver/schema=v1/corporate_actions/dividend_event/build_id=<id>/part-000.parquet
 ```
 
+## 正式远程发布
+
+2026-09-01 的正式构建和独立进程复验均已通过：
+
+- build ID：`984342da98853c7bd618f5fb1e67032d4ea28a76c4cc056d0c796365049bace2`；
+- release ID：`f3f6df50d6234759da08c8851be755d2fca2ab503734b5476abc286bbc1bdd4a`；
+- split Parquet：26,337 行，SHA-256
+  `6f862e5019615d5e13874163ecfdf20d4f9ae77e5f2860019a7fc5494c12a450`；
+- dividend Parquet：710,559 行，SHA-256
+  `0463e235016da50eede0deea0e9652f1149c5d232862c5edfb00c3345bb555f9`；
+- completion marker SHA-256：
+  `f5a1d9655c10008a13c11ecd3778a233425979f6ce0c72465e660883c1f913ef`。
+
+正式结果包含 2,985 条 split adjustment candidates 和 239,164 条 USD total-return candidates。
+所有 Critical QA numerator 均为 0。独立 `verify` 从两个 Bronze manifest 和固定 S7.5 marker 重建
+两张表并逐值一致；正式目录只有 completion marker、release manifest 和两张 Parquet，临时文件为 0。
+
 每个 provider event ID 可以有多个 payload version。完全相同的重复抓取折叠为一行并记录 occurrence
 数量和集合 digest；存在修订时只选择唯一的最新 capture。若同一最新 capture 出现两个不同版本，
 两行都保留但均不自动入选，不通过“最新文件名”、多数或任意排序猜测赢家。
