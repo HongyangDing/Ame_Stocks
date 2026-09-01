@@ -93,3 +93,26 @@ final_tradability_eligible
 回归测试还覆盖：真实 provider 字段形状及未知字段保留、exact duplicate collapse、字节篡改、幂等、
 新增 manifest 生成新 release、歧义 alias fail closed，以及剩余 119 个无 FIGI 情形不能被 external
 overlay 静默提升。
+
+## 首次正式 release（2026-09-01）
+
+正式远程构建与随后一次幂等复跑均成功：
+
+- source inventory：19 manifests、5,492 observations，日期 2008-12-11 至 2026-07-09；
+- source inventory ID：`ca28a3348f59f2412e6ecb6cce77beabaefd847f740a9fdd2bdfb0eed4c31824`；
+- input-set ID：`204f03cf80957ece004d1a667b93f64b0e2773218cbdd0f612b878cea0573ad0`；
+- build ID：`67a14b319375f0308bf7ddac55d8a0b262a85e56ffed18d389ba70f93da75a0c`；
+- release ID：`34060b09bfdb3712f4676bb223a359c89dbbadf0fe494ddf028391ccd937159b`；
+- event Parquet：5,492 rows、1,438,934 bytes、SHA-256
+  `2ffe9dfaa7eb5620dbcca59975618a432085da2823008eef07f9507667e27a39`；
+- current marker SHA-256：`28e4f0289b00a714c244c67f14ef74c300648cf281f6dbd7a33eb9289bad4fc5`；
+- availability session：2026-09-01；复跑返回 `reused=true` 且所有 IDs、paths 和 SHAs 不变。
+
+身份结果为 `matched_s7_alias=1,296`、`before_s7_coverage=1,632`、
+`unresolved_in_s7=2,564`。因此 listing-age 候选为 1,296；其中 security type 为 CS 且 exchange 为
+XNAS/XNYS/XASE 的候选为 913。未决和边界外事件未被 ticker 推断提升。
+
+五项 Critical 指标全部为 0：主键重复、eligible 缺身份、同 event 多 representative、availability
+逆序、offer terms 错误提权。两组 exchange-only provider variant 与 Bronze 审计一致。另有 860 条
+`low/final/high` snapshot 范围差异作为 Low review 统计保留；它不是 source-integrity 失败，且 S8 对
+全部 offer terms 仍写 `offer_terms_factor_eligible=false`。

@@ -7,8 +7,8 @@ can be inspected and reproduced.
 ## Current milestone
 
 The project has passed the **Bronze data checkpoint** for the catalog frozen on 2026-07-12 and is
-now at **Silver Phase 2 with S1–S7 complete, the S7.5 identity bedrock factor-ready, and the S8 IPO
-event builder ready for its first formal remote release**:
+now at **Silver Phase 2 with S1–S8 complete and the S7.5 identity bedrock plus S8 IPO event layer
+factor-ready**:
 
 - ten years of full-market minute/day aggregate Flat Files and 29 required REST research
   datasets (31 dataset families in total) are stored immutably on the remote data volume;
@@ -41,7 +41,8 @@ event builder ready for its first formal remote release**:
 - S7.5 freezes the historical native-v2 BASE through 2026-07-09 and appends the real 2026-07-10
   DELTA without rewriting old partitions. The authoritative marker is
   `/mnt/HC_Volume_106309665/american_stocks/manifests/silver/incremental/s7_5/S7_5_COMPLETE.json`;
-  it is `factor_ready_for_s8`, has `s8_started=false`, and binds run spec
+  it is `factor_ready_for_s8`, has `s8_started=false` because S7.5 never self-launches a downstream
+  stage, and binds run spec
   `0260a08f441f07b045305c606b255f47ecab7c95dee69441f5921a60028b0f11`;
 - the 2026-07-10 target partition contains 36,162 membership rows: 14,539 are identity-eligible and
   21,623 remain fail-closed. Among 12,991 active rows, 10,444 are eligible. Its original main coverage
@@ -57,6 +58,12 @@ event builder ready for its first formal remote release**:
   positions; identity uncertainty cannot alter active/inactive state or trigger liquidation; and exact
   target-partition bytes, schema, row count, and session must reproduce before the factor-ready marker
   is accepted.
+- S8 formally materialized 5,492 Massive IPO/listing payload versions in 5,490 event groups without
+  expanding the daily universe. Exact listing-date alias binding yields 1,296 listing-age research
+  candidates; 1,632 pre-S7.5 events and 2,564 in-window unresolved events remain visible but
+  research-ineligible. All Critical QA checks are zero, the exact replay and idempotent rerun passed,
+  and release `34060b09bfdb3712f4676bb223a359c89dbbadf0fe494ddf028391ccd937159b`
+  is exposed by the independent `S8_IPOS_COMPLETE.json` marker.
 
 The final strict full audit is
 `/mnt/HC_Volume_106309665/american_stocks/manifests/audits/bronze/full-2026-07-12-v9.json`
@@ -130,7 +137,8 @@ security type, price/liquidity, entitlement/corporate-action, and strategy polic
 final tradability. S8 `ipos` now has a small, single-command `asset_listing_event` implementation
 documented in [docs/silver-s8-ipos.md](docs/silver-s8-ipos.md). It consumes an immutable S7.5 marker,
 preserves unresolved events as research-ineligible, and derives listing age only at factor read time;
-the formal remote S8 release is created only by `ame-silver-ipos build`.
+the formal remote S8 release is factor-ready and future source additions use the same
+`ame-silver-ipos build` command.
 For S4, the approved schemas are loaded by
 [asset_contract.py](backend/ame_stocks_api/silver/asset_contract.py); the manifest-bound reader and
 session-bounded pure transform live in
