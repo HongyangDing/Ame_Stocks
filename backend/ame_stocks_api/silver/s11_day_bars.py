@@ -1348,8 +1348,6 @@ def _positive_int(value: object, label: str) -> int:
 
 
 def _optional_source_text(value: str | None) -> str | None:
-    if value is None or value in {"", "null"}:
-        return None
     return value
 
 

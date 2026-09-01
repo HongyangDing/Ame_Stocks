@@ -265,6 +265,7 @@ def test_ambiguous_ineligible_duplicate_and_invalid_rows_fail_closed(
             _row("DUP", session, close=10.7),
             _row("INV", session, high=8.0, low=9.0),
             _row("NOPE", session),
+            _row("", session),
         ],
     )
     _patch_snapshot(
@@ -292,6 +293,9 @@ def test_ambiguous_ineligible_duplicate_and_invalid_rows_fail_closed(
     ineligible = next(row for row in rows if row["ticker_at_source"] == "NOPE")
     assert ineligible["identity_link_status"] == "ineligible_s7_5_alias"
     assert ineligible["asset_id"] is None
+    empty_ticker = next(row for row in rows if row["ticker_at_source"] == "")
+    assert "invalid_ticker" in empty_ticker["qa_flags"]
+    assert empty_ticker["row_disposition"] == "source_quality_quarantine"
     assert not any(row["s11_research_bar_eligible"] for row in rows)
 
 
@@ -317,6 +321,28 @@ def test_build_is_idempotent_and_new_session_reuses_old_partition(
     assert second.partitions[0].reused is True
     assert second.partitions[1].reused is False
     assert (tmp_path / first.partitions[0].artifact.path).read_bytes() == first_bytes
+
+
+def test_unrelated_identity_snapshot_change_reuses_historical_partition(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = date(2024, 6, 14)
+    _write_flat_day(tmp_path, session, [_row("AAA", session)])
+    _patch_snapshot(monkeypatch, _snapshot(_alias("AAA"), marker="first"))
+    first = build_s11_day_bars(tmp_path, now=datetime(2026, 9, 1, 4, tzinfo=UTC))
+
+    _patch_snapshot(
+        monkeypatch,
+        _snapshot(_alias("AAA"), _alias("UNRELATED"), marker="second"),
+    )
+    second = build_s11_day_bars(tmp_path, now=datetime(2026, 9, 2, 4, tzinfo=UTC))
+
+    assert second.input_set_id != first.input_set_id
+    assert second.release_id != first.release_id
+    assert second.partitions[0].partition_id == first.partitions[0].partition_id
+    assert second.partitions[0].artifact == first.partitions[0].artifact
+    assert second.partitions[0].reused is True
 
 
 def test_deep_verify_and_source_or_output_tampering_are_rejected(

@@ -7,8 +7,8 @@ can be inspected and reproduced.
 ## Current milestone
 
 The project has passed the **Bronze data checkpoint** for the catalog frozen on 2026-07-12 and is
-now at **Silver Phase 3 with S1–S10 complete and the S7.5 identity bedrock plus IPO, split, and
-dividend event layers factor-ready**:
+now at **Silver Phase 4 with S1–S11 complete and the S7.5 identity bedrock, event layers, and
+unadjusted Day Flat File bars factor-ready**:
 
 - ten years of full-market minute/day aggregate Flat Files and 29 required REST research
   datasets (31 dataset families in total) are stored immutably on the remote data volume;
@@ -70,6 +70,13 @@ dividend event layers factor-ready**:
   date/currency/identity findings remain nonblocking diagnostics, and independent exact replay passed.
   Atomic release `f3f6df50d6234759da08c8851be755d2fca2ab503734b5476abc286bbc1bdd4a`
   is exposed by `S9_S10_COMPLETE.json` with state `factor_ready_for_s11`.
+- S11 published all 24,468,470 Day Flat File source rows in 2,513 content-addressed daily
+  partitions from 2016-07-11 through 2026-07-09. Exact S7.5 aliases identify 18,073,620 rows and
+  18,073,154 pass the conditional research-bar key. All Critical QA checks are zero; 6,394,850
+  unresolved rows, 29 known provider timestamp anomalies, and 452 rows in 226 raw asset-collision
+  groups remain visible but fail closed. Release
+  `508611223c68282f68a8eea08a4266588dd85e4228a87f114289e8d09b802e81` is exposed by
+  `S11_DAY_BARS_COMPLETE.json` with state `factor_ready_for_s12` and `s12_started=false`.
 
 The final strict full audit is
 `/mnt/HC_Volume_106309665/american_stocks/manifests/audits/bronze/full-2026-07-12-v9.json`
@@ -149,6 +156,12 @@ the formal remote S8 release is factor-ready and future source additions use the
 [docs/silver-s9-s10-corporate-actions.md](docs/silver-s9-s10-corporate-actions.md). The combined
 release preserves provider revisions and unresolved events, calculates split event ratios
 independently, and exposes only exact-identity USD cash events as S15 total-return candidates.
+S11 uses the single `ame-silver-day-bars build` entry point documented in
+[docs/silver-s11-day-bars.md](docs/silver-s11-day-bars.md). It preserves every provider row in one
+unadjusted table, reuses unchanged content-addressed daily partitions during future data updates,
+and exposes only canonical, source-valid, collision-free rows through
+`s11_research_bar_eligible`; this remains a necessary identity-and-bar condition rather than final
+tradability. S12 has not started.
 For S4, the approved schemas are loaded by
 [asset_contract.py](backend/ame_stocks_api/silver/asset_contract.py); the manifest-bound reader and
 session-bounded pure transform live in
