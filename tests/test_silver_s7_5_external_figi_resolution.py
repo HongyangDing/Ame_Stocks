@@ -208,6 +208,14 @@ def test_capture_replays_unique_ambiguous_missing_and_listing_evidence(
     rows: list[dict[str, object]],
 ) -> None:
     _install_table(monkeypatch, rows)
+    parses = []
+    parse = figi._pipe_rows
+
+    def counted_parse(content):
+        parses.append(len(content))
+        return parse(content)
+
+    monkeypatch.setattr(figi, "_pipe_rows", counted_parse)
     sleeps: list[float] = []
     transport = _Transport(fail_once=True)
     result = figi.capture_external_figi_resolution(
@@ -223,6 +231,7 @@ def test_capture_replays_unique_ambiguous_missing_and_listing_evidence(
     )
 
     assert result.release.resolved_count == 2
+    assert len(parses) == 4  # two distinct files at capture and again on independent replay
     assert result.application_summary.to_dict() == {
         "active_cs_missing_source_figi_rows": 7,
         "externally_resolved_rows": 2,
@@ -253,6 +262,7 @@ def test_capture_replays_unique_ambiguous_missing_and_listing_evidence(
         current_terminal_session=TARGET,
         calendar=_Calendar(),
     )
+    assert len(parses) == 6  # independent verification reads each file once, not once per ticker
     assert loaded == result.release
     assert summary == result.application_summary
     identity = figi.effective_external_identity(rows[0], loaded)

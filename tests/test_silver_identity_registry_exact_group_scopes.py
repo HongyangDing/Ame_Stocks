@@ -445,8 +445,17 @@ def _build_fixture(
     )
 
 
-def test_loader_replays_fixed_exact_group_scopes(tmp_path: Path) -> None:
+def test_loader_replays_fixed_exact_group_scopes(tmp_path: Path, monkeypatch) -> None:
     candidate, completion = _build_fixture(tmp_path)
+    kind = scopes_module.ExactGroupHistoryEvidenceManifestV2
+    get_sha = kind.sha256.fget
+    reads = []
+
+    def counted_sha(manifest):
+        reads.append(manifest.ticker)
+        return get_sha(manifest)
+
+    monkeypatch.setattr(kind, "sha256", property(counted_sha))
     loaded = load_identity_registry_exact_group_scopes(
         tmp_path, candidate_pin=candidate, completion_pin=completion
     )
@@ -473,6 +482,9 @@ def test_loader_replays_fixed_exact_group_scopes(tmp_path: Path) -> None:
     assert transition.to_dict()["scope_digest"] == transition.scope_digest
     with pytest.raises(IdentityRegistryExactGroupScopeError, match="outside the four"):
         loaded.require_scope("share_class_adjudication:ANAB")
+
+    # Initial binding and independent row replay: two hashes per manifest, not per date.
+    assert sorted(reads) == ["ANABV", "ANABV", "SOR", "SOR", "XZO", "XZO"]
 
 
 def test_loader_rejects_pinned_output_mutation(tmp_path: Path) -> None:

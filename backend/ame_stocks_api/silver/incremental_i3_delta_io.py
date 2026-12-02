@@ -82,7 +82,6 @@ from ame_stocks_api.silver.incremental_i3_checkpoint import (
     S4TerminalPartitionPin,
     TerminalRowVersionState,
     i3_checkpoint_storage_bytes,
-    i3_checkpoint_storage_pin,
     i3_resolved_state_digest,
 )
 from ame_stocks_api.silver.incremental_i3_contract import (
@@ -1972,11 +1971,8 @@ def prepare_production_delta(
         i3_checkpoint_storage_bytes(checkpoint, path=checkpoint_relative),
         run_spec=run_spec,
     )
-    if checkpoint_artifact != i3_checkpoint_storage_pin(
-        checkpoint,
-        path=checkpoint_relative,
-    ):
-        raise I3DeltaIOError("delta checkpoint bytes changed during write")
+    # Verify what was actually persisted against the pin of the canonical bytes sent to disk.
+    _verify_exact_artifact(root, checkpoint_artifact)
 
     output_bytes = _workspace_file_bytes(work)
     prepared_physical = _prepared_output_artifacts(
@@ -2124,6 +2120,7 @@ def _resolve_target_rows(
             ),
         )
         rows.append(row)
+    _validate_resolved_row_shapes(rows)
     ordered = tuple(sorted(rows, key=lambda item: str(item["ticker"])))
     if len({str(item["ticker"]) for item in ordered}) != len(ordered):
         raise I3DeltaIOError("resolved target membership repeats a ticker")
@@ -2564,25 +2561,30 @@ def _build_delta_resolved_row(
         "composite_registry_match_count": projection.composite_registry_match_count,
         "composite_registry_collision": projection.composite_registry_collision,
     }
-    expected = {item.name for item in streaming.S7_DERIVED_CONTRACTS["universe_daily"].columns}
-    if set(row) != expected:
-        raise I3DeltaIOError(
-            f"delta resolved row fields differ: missing={sorted(expected - set(row))}, "
-            f"extra={sorted(set(row) - expected)}"
-        )
-    try:
-        table = pa.Table.from_pylist(
-            [row],
-            schema=streaming.S7_DERIVED_CONTRACTS["universe_daily"].arrow_schema,
-        )
-    except (pa.ArrowException, TypeError, ValueError) as exc:
-        raise I3DeltaIOError("delta resolved row does not satisfy the exact v1 shape") from exc
-    if any(
-        not field.nullable and column.null_count
-        for field, column in zip(table.schema, table.columns, strict=True)
-    ):
-        raise I3DeltaIOError("delta resolved row contains a forbidden null")
     return row
+
+
+def _validate_resolved_row_shapes(rows: Sequence[dict[str, object]]) -> None:
+    """Validate every row against the same schema, with bounded Arrow batches."""
+    schema = streaming.S7_DERIVED_CONTRACTS["universe_daily"].arrow_schema
+    expected = set(schema.names)
+    for offset in range(0, len(rows), 1024):
+        batch = rows[offset : offset + 1024]
+        for row in batch:
+            if row.keys() != expected:
+                raise I3DeltaIOError(
+                    f"delta resolved row fields differ: missing={sorted(expected - row.keys())}, "
+                    f"extra={sorted(row.keys() - expected)}"
+                )
+        try:
+            table = pa.Table.from_pylist(batch, schema=schema)
+        except (pa.ArrowException, TypeError, ValueError) as exc:
+            raise I3DeltaIOError("delta resolved row does not satisfy the exact v1 shape") from exc
+        if any(
+            not field.nullable and column.null_count
+            for field, column in zip(table.schema, table.columns, strict=True)
+        ):
+            raise I3DeltaIOError("delta resolved row contains a forbidden null")
 
 
 def _materialize_delta_day(
@@ -4127,16 +4129,16 @@ def _read_exact_path(root: Path, relative: str) -> bytes:
 
 
 def _read_exact_artifact(root: Path, pin: ArtifactPin) -> bytes:
-    _verify_exact_artifact(root, pin)
-    return _read_exact_path(root, pin.path)
-
-
-def _verify_exact_artifact(root: Path, pin: ArtifactPin) -> None:
     if not isinstance(pin, ArtifactPin):
         raise I3DeltaIOError("exact artifact pin is invalid")
     content = _read_exact_path(root, pin.path)
     if len(content) != pin.bytes or hashlib.sha256(content).hexdigest() != pin.sha256:
         raise I3DeltaIOError(f"exact artifact differs from pin: {pin.path}")
+    return content
+
+
+def _verify_exact_artifact(root: Path, pin: ArtifactPin) -> None:
+    _read_exact_artifact(root, pin)
 
 
 def _artifact_from_exact_pin(pin: object) -> ArtifactPin:

@@ -70,13 +70,13 @@ from ame_stocks_api.silver.incremental_i3_checkpoint import (
     NativeV2ParentReleasePin,
     NativeV2ReleaseManifest,
     i3_checkpoint_storage_payload,
-    i3_checkpoint_storage_pin,
 )
 from ame_stocks_api.silver.incremental_i3_contract import (
     I3_V2_CONTRACT_ID_BY_TABLE,
     I3_V2_CONTRACTS,
     I3_V2_RESOURCE_SHA256_BY_TABLE,
     I3_V2_SCHEMA_BUNDLE_DIGEST,
+    I3_V2_SCHEMA_DIGEST_BY_TABLE,
     I3_V2_TABLE_ORDER,
 )
 from ame_stocks_api.silver.incremental_i3_production_semantics import (
@@ -597,8 +597,10 @@ class I3ProductionPartitionPin:
         if not self.artifact.path.endswith(".parquet"):
             raise I3ProductionContractError("universe partition must be a Parquet artifact")
         _nonnegative_int(self.row_count, "output partition row count")
-        contract = I3_V2_CONTRACTS["universe_daily"]
-        if self.contract_id != contract.contract_id or self.schema_digest != contract.schema_digest:
+        if (
+            self.contract_id != I3_V2_CONTRACT_ID_BY_TABLE["universe_daily"]
+            or self.schema_digest != I3_V2_SCHEMA_DIGEST_BY_TABLE["universe_daily"]
+        ):
             raise I3ProductionContractError("universe partition binds the wrong v2 contract")
         _session(self.availability_session, "output partition availability")
         if self.availability_session < self.session_date:
@@ -828,8 +830,10 @@ class I3ProductionSegmentPin:
         if not self.artifact.path.endswith(".parquet"):
             raise I3ProductionContractError("rowset segment must be Parquet")
         _nonnegative_int(self.row_count, "rowset segment row count")
-        contract = I3_V2_CONTRACTS[self.table_name]
-        if self.contract_id != contract.contract_id or self.schema_digest != contract.schema_digest:
+        if (
+            self.contract_id != I3_V2_CONTRACT_ID_BY_TABLE[self.table_name]
+            or self.schema_digest != I3_V2_SCHEMA_DIGEST_BY_TABLE[self.table_name]
+        ):
             raise I3ProductionContractError("rowset segment binds the wrong v2 contract")
         _session(self.availability_session, "rowset segment availability")
 
@@ -3067,8 +3071,8 @@ def load_i3_production_parent_shallow_exact(
         != manifest.output_artifacts
         or checkpoint.canonical_bytes() != checkpoint_content
         or checkpoint.checkpoint_id != output_set.checkpoint_id
-        or i3_checkpoint_storage_pin(checkpoint, path=output_set.checkpoint_artifact.path)
-        != output_set.checkpoint_artifact
+        # Stored bytes already matched the exact pin and canonical gzip; the
+        # canonical typed bytes above prove the same binding without re-encoding it.
         or output_set.checkpoint_artifact != run_spec.parent_checkpoint_artifact
         or checkpoint.parent_release != reproduced_native_parent
         or checkpoint.last_session != parent_spec.terminal_session

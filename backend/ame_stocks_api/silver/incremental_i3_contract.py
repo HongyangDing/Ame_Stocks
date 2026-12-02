@@ -178,6 +178,9 @@ def _load_overlay_contract(table_name: str) -> TableContract:
 I3_V2_CONTRACTS: Final[Mapping[str, TableContract]] = MappingProxyType(
     {table: _load_overlay_contract(table) for table in I3_V2_TABLE_ORDER}
 )
+I3_V2_SCHEMA_DIGEST_BY_TABLE: Final[Mapping[str, str]] = MappingProxyType(
+    {table: contract.schema_digest for table, contract in I3_V2_CONTRACTS.items()}
+)
 
 _observed_bundle_digest = stable_digest(
     [
@@ -200,5 +203,6 @@ __all__ = [
     "I3_V2_OVERLAY_SCHEMA_VERSION",
     "I3_V2_RESOURCE_SHA256_BY_TABLE",
     "I3_V2_SCHEMA_BUNDLE_DIGEST",
+    "I3_V2_SCHEMA_DIGEST_BY_TABLE",
     "I3_V2_TABLE_ORDER",
 ]

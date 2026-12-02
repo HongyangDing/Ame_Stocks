@@ -8,6 +8,7 @@ from pathlib import Path
 import pandas as pd
 import polars as pl
 import pytest
+from botocore.exceptions import ClientError
 
 from ame_stocks_api.cli.flatfiles import main as flatfiles_main
 from ame_stocks_api.downloads import BronzeDownloader, build_download_plan
@@ -206,6 +207,31 @@ def test_flat_file_plan_cli_defaults_to_ten_years(monkeypatch, capsys) -> None:
     assert output["objects"][0]["session_date"] == "2016-06-30"
     assert output["objects"][-1]["session_date"] == "2016-07-14"
     assert output["object_count"] > 2_400
+
+
+@pytest.mark.parametrize("operation", ["head_object", "get_object"])
+@pytest.mark.parametrize("status", [403, 404])
+def test_flat_file_denial_reports_status_without_provider_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, status: int
+) -> None:
+    client = FakeS3Client(b"not-downloaded")
+
+    def denied(**_kwargs):
+        raise ClientError(
+            {"ResponseMetadata": {"HTTPStatusCode": status}, "Error": {"Message": "SECRET_VALUE"}},
+            operation,
+        )
+
+    monkeypatch.setattr(client, operation, denied)
+    downloader = MassiveFlatFileDownloader(
+        tmp_path, "access", "secret", client=client, minimum_free_bytes=0
+    )
+    item = FlatFileObject(FlatFileDataset.MINUTE_AGGREGATES, date(2026, 6, 30))
+    with pytest.raises(FlatFileDownloadError, match=f"HTTP {status}") as caught:
+        downloader.download(item)
+    assert ("agreements" in str(caught.value)) is (status == 403)
+    assert "SECRET_VALUE" not in str(caught.value)
+    assert not list(tmp_path.rglob("*.csv.gz"))
 
 
 def test_flat_file_download_is_checksummed_idempotent_and_resumable(tmp_path: Path) -> None:

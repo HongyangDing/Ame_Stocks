@@ -44,7 +44,7 @@ _FIGI = re.compile(r"^BBG[0-9A-Z]{9}$")
 _CIK = re.compile(r"^[0-9]{10}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _SUPPORTED_MICS: Final = frozenset({"XNAS", "XNYS", "XASE"})
-_MIC_TO_NASDAQ_EXCHANGE: Final = {"XNYS": "N", "XASE": "A"}
+_NASDAQ_EXCHANGE_TO_MIC: Final = {"N": "XNYS", "A": "XASE"}
 _RETRIABLE_STATUS: Final = frozenset({429, 500, 502, 503, 504})
 _RESPONSE_HEADER_ALLOWLIST: Final = frozenset(
     {
@@ -471,14 +471,16 @@ def verify_external_figi_resolution_release(
         if parent.release_available_session > release.release_available_session:
             raise ExternalFigiResolutionError("external FIGI child release predates parent")
 
-    evidence_by_id: dict[str, dict[str, object]] = {}
+    evidence_by_id: dict[
+        str, tuple[ArtifactPin, dict[str, object], frozenset[tuple[str, str]]]
+    ] = {}
     evidence_available: dict[str, date] = {}
     for evidence_pin in release.evidence_artifacts:
-        document = _load_evidence(root, evidence_pin, calendar=calendar)
+        document, listings = _load_evidence(root, evidence_pin, calendar=calendar)
         evidence_id = _text(document["evidence_id"], "evidence ID")
         if evidence_id in evidence_by_id:
             raise ExternalFigiResolutionError("duplicate external FIGI evidence ID")
-        evidence_by_id[evidence_id] = document
+        evidence_by_id[evidence_id] = evidence_pin, document, listings
         evidence_available[evidence_id] = _date(
             document["evidence_available_session"], "evidence availability"
         )
@@ -508,14 +510,15 @@ def verify_external_figi_resolution_release(
         if row is None:
             raise ExternalFigiResolutionError("external FIGI source row is missing")
         _require_attempt_source_row(attempt, row)
-        evidence = evidence_by_id.get(attempt.evidence_id)
-        if evidence is None or attempt.evidence_artifact not in release.evidence_artifacts:
+        bound = evidence_by_id.get(attempt.evidence_id)
+        if bound is None or bound[0] != attempt.evidence_artifact:
             raise ExternalFigiResolutionError("external FIGI attempt evidence is missing")
         if evidence_available[attempt.evidence_id] != attempt.evidence_available_session:
             raise ExternalFigiResolutionError("attempt evidence availability differs")
         expected = _attempt_from_evidence(
             attempt=attempt,
-            evidence=evidence,
+            evidence=bound[1],
+            listings=bound[2],
         )
         if attempt.to_dict() != expected.to_dict():
             raise ExternalFigiResolutionError("external FIGI attempt does not replay")
@@ -713,6 +716,7 @@ def capture_external_figi_resolution(
     workspace.mkdir(parents=True, exist_ok=True)
     cache_paths: list[Path] = []
     snapshots: list[dict[str, object]] = []
+    listings: set[tuple[str, str]] = set()
     for dataset, url in (
         ("nasdaqlisted", NASDAQ_LISTED_URL),
         ("otherlisted", NASDAQ_OTHER_LISTED_URL),
@@ -731,7 +735,9 @@ def capture_external_figi_resolution(
             sleeper=actual_sleeper,
         )
         try:
-            _pipe_rows(_decode_body(response, f"{dataset} snapshot"))
+            listings.update(
+                _listing_entries(dataset, _decode_body(response, f"{dataset} snapshot"))
+            )
         except ExternalFigiResolutionError:
             cache.unlink(missing_ok=True)
             raise
@@ -826,11 +832,13 @@ def capture_external_figi_resolution(
         f"{EXTERNAL_FIGI_EVIDENCE_ROOT}/capture_id={evidence_id}/evidence.json",
         _canonical(evidence_document),
     )
+    listing_index = frozenset(listings)
     new_attempts = tuple(
         _attempt_from_capture_candidate(
             candidate=item,
             evidence_artifact=evidence_pin,
             evidence=evidence_document,
+            listings=listing_index,
         )
         for item in pending
     )
@@ -928,6 +936,7 @@ def _attempt_from_capture_candidate(
     candidate: Mapping[str, object],
     evidence_artifact: ArtifactPin,
     evidence: Mapping[str, object],
+    listings: frozenset[tuple[str, str]],
 ) -> ExternalFigiResolutionAttempt:
     batches = evidence.get("batches")
     if not isinstance(batches, list):
@@ -939,7 +948,7 @@ def _attempt_from_capture_candidate(
         for job_index, query in enumerate(batch["queries"]):
             if isinstance(query, dict) and query.get("resolution_key_id") == key:
                 disposition, composite, share = _classify_query(
-                    evidence=evidence,
+                    listings=listings,
                     batch=batch,
                     job_index=job_index,
                     ticker=str(candidate["ticker"]),
@@ -978,6 +987,7 @@ def _attempt_from_evidence(
     *,
     attempt: ExternalFigiResolutionAttempt,
     evidence: Mapping[str, object],
+    listings: frozenset[tuple[str, str]],
 ) -> ExternalFigiResolutionAttempt:
     batches = evidence.get("batches")
     if not isinstance(batches, list) or attempt.batch_index >= len(batches):
@@ -992,7 +1002,7 @@ def _attempt_from_evidence(
     if not isinstance(query, dict) or query.get("resolution_key_id") != attempt.resolution_key_id:
         raise ExternalFigiResolutionError("attempt query key differs")
     disposition, composite, share = _classify_query(
-        evidence=evidence,
+        listings=listings,
         batch=batch,
         job_index=attempt.job_index,
         ticker=attempt.ticker,
@@ -1022,7 +1032,7 @@ def _attempt_from_evidence(
 
 def _classify_query(
     *,
-    evidence: Mapping[str, object],
+    listings: frozenset[tuple[str, str]],
     batch: Mapping[str, object],
     job_index: int,
     ticker: str,
@@ -1066,34 +1076,26 @@ def _classify_query(
     if len(pairs) != 1:
         return _AMBIGUOUS, None, None
     composite, share = next(iter(pairs))
-    if not _listing_corroborates(evidence, ticker=ticker, mic=mic):
+    if (ticker, mic) not in listings:
         return _LISTING_MISMATCH, None, None
     return _RESOLVED, composite, share
 
 
-def _listing_corroborates(
-    evidence: Mapping[str, object],
-    *,
-    ticker: str,
-    mic: str,
-) -> bool:
-    snapshots = evidence.get("nasdaq_snapshots")
-    if not isinstance(snapshots, list) or len(snapshots) != 2:
-        raise ExternalFigiResolutionError("Nasdaq snapshots are incomplete")
-    by_dataset = {item.get("dataset"): item for item in snapshots if isinstance(item, dict)}
-    if set(by_dataset) != {"nasdaqlisted", "otherlisted"}:
-        raise ExternalFigiResolutionError("Nasdaq snapshot datasets differ")
-    if mic == "XNAS":
-        rows = _pipe_rows(_decode_body(by_dataset["nasdaqlisted"], "nasdaqlisted"))
-        return any(row.get("Symbol") == ticker and row.get("Test Issue") == "N" for row in rows)
-    rows = _pipe_rows(_decode_body(by_dataset["otherlisted"], "otherlisted"))
-    exchange = _MIC_TO_NASDAQ_EXCHANGE[mic]
-    return any(
-        row.get("ACT Symbol") == ticker
-        and row.get("Exchange") == exchange
-        and row.get("Test Issue") == "N"
-        for row in rows
-    )
+def _listing_entries(dataset: str, content: bytes) -> set[tuple[str, str]]:
+    """Index exact ticker/MIC pairs once per authenticated directory, not once per stock."""
+
+    entries: set[tuple[str, str]] = set()
+    for row in _pipe_rows(content):
+        if row.get("Test Issue") != "N":
+            continue
+        if dataset == "nasdaqlisted":
+            ticker, mic = row.get("Symbol"), "XNAS"
+        else:
+            ticker = row.get("ACT Symbol")
+            mic = _NASDAQ_EXCHANGE_TO_MIC.get(row.get("Exchange", ""))
+        if ticker and mic:
+            entries.add((ticker, mic))
+    return entries
 
 
 def _pipe_rows(content: bytes) -> list[dict[str, str]]:
@@ -1120,7 +1122,7 @@ def _load_evidence(
     artifact: ArtifactPin,
     *,
     calendar: object,
-) -> dict[str, object]:
+) -> tuple[dict[str, object], frozenset[tuple[str, str]]]:
     content = _read_exact(root, artifact, "external FIGI evidence")
     value = _json(content, "external FIGI evidence")
     if _canonical(value) != content:
@@ -1214,6 +1216,7 @@ def _load_evidence(
         _verify_response_envelope(batch, expected_url=OPENFIGI_MAPPING_URL)
         received.append(_datetime(batch["received_at_utc"], "response timestamp"))
     datasets: set[str] = set()
+    listings: set[tuple[str, str]] = set()
     for snapshot in snapshots:
         snapshot_item = _closed(
             snapshot,
@@ -1235,7 +1238,9 @@ def _load_evidence(
         datasets.add(str(dataset))
         expected_url = NASDAQ_LISTED_URL if dataset == "nasdaqlisted" else NASDAQ_OTHER_LISTED_URL
         _verify_response_envelope(snapshot_item, expected_url=expected_url)
-        _pipe_rows(_decode_body(snapshot_item, "Nasdaq snapshot"))
+        listings.update(
+            _listing_entries(str(dataset), _decode_body(snapshot_item, "Nasdaq snapshot"))
+        )
         received.append(_datetime(snapshot_item["received_at_utc"], "response timestamp"))
     controlling_time = max(received)
     try:
@@ -1246,7 +1251,7 @@ def _load_evidence(
         ) from exc
     if item["evidence_available_session"] != expected_available.isoformat():
         raise ExternalFigiResolutionError("external FIGI evidence availability differs")
-    return item
+    return item, frozenset(listings)
 
 
 def _require_attempt_source_row(

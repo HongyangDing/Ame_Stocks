@@ -13,7 +13,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from enum import StrEnum
 from typing import Self
@@ -158,6 +158,7 @@ class IdentityPolicyBundle:
 
     registry_releases: tuple[IdentityRegistryReleasePin, ...]
     bundle_available_session: date
+    _bundle_id: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.registry_releases) is not tuple:
@@ -181,6 +182,7 @@ class IdentityPolicyBundle:
             raise I3CheckpointError(
                 "identity policy bundle availability precedes a selected registry release"
             )
+        object.__setattr__(self, "_bundle_id", stable_digest(self.identity_payload()))
 
     @property
     def decision_cutoff_session(self) -> date:
@@ -208,7 +210,7 @@ class IdentityPolicyBundle:
 
     @property
     def identity_policy_bundle_id(self) -> str:
-        return stable_digest(self.identity_payload())
+        return self._bundle_id
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -1221,6 +1223,7 @@ class UnresolvedSubjectState:
     reason_codes: tuple[str, ...]
     source_record_set_digest: str
     state_available_session: date
+    _subject_id: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         _token(self.subject_kind, "unresolved subject kind")
@@ -1240,22 +1243,13 @@ class UnresolvedSubjectState:
         _session(self.state_available_session, "unresolved subject availability")
         if self.last_observed_session > self.state_available_session:
             raise I3CheckpointError("unresolved availability precedes last observation")
+        object.__setattr__(self, "_subject_id", stable_digest(self._identity_payload()))
 
     @property
     def unresolved_subject_id(self) -> str:
-        return stable_digest(
-            {
-                "first_observed_session": self.first_observed_session.isoformat(),
-                "last_observed_session": self.last_observed_session.isoformat(),
-                "reason_codes": list(self.reason_codes),
-                "source_record_set_digest": self.source_record_set_digest,
-                "state_available_session": self.state_available_session.isoformat(),
-                "subject_key": self.subject_key,
-                "subject_kind": self.subject_kind,
-            }
-        )
+        return self._subject_id
 
-    def to_dict(self) -> dict[str, object]:
+    def _identity_payload(self) -> dict[str, object]:
         return {
             "first_observed_session": self.first_observed_session.isoformat(),
             "last_observed_session": self.last_observed_session.isoformat(),
@@ -1264,8 +1258,10 @@ class UnresolvedSubjectState:
             "state_available_session": self.state_available_session.isoformat(),
             "subject_key": self.subject_key,
             "subject_kind": self.subject_kind,
-            "unresolved_subject_id": self.unresolved_subject_id,
         }
+
+    def to_dict(self) -> dict[str, object]:
+        return {**self._identity_payload(), "unresolved_subject_id": self.unresolved_subject_id}
 
     @classmethod
     def from_dict(cls, value: object) -> Self:
@@ -1497,6 +1493,11 @@ class I3CheckpointState:
     unresolved_subjects: tuple[UnresolvedSubjectState, ...]
     resolved_partition_map: tuple[ResolvedPartitionState, ...]
     terminal_row_versions: tuple[TerminalRowVersionState, ...]
+    # Only retain the small digests of this validated, immutable instance.
+    # Deserialization and dataclasses.replace construct and validate a new instance.
+    _state_digest: str = field(init=False, repr=False, compare=False)
+    _content_digest: str | None = field(init=False, default=None, repr=False, compare=False)
+    _checkpoint_id: str | None = field(init=False, default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.parent_release, NativeV2ParentReleasePin):
@@ -1737,6 +1738,7 @@ class I3CheckpointState:
                 raise I3CheckpointError(
                     "native-v2 parent availability precedes an unresolved subject"
                 )
+        object.__setattr__(self, "_state_digest", self._compute_state_digest())
         if self.parent_release.resolved_state_digest != self.resolved_state_digest:
             raise I3CheckpointError(
                 "checkpoint resolved state differs from its native-v2 parent manifest"
@@ -1744,6 +1746,9 @@ class I3CheckpointState:
 
     @property
     def resolved_state_digest(self) -> str:
+        return self._state_digest
+
+    def _compute_state_digest(self) -> str:
         return i3_resolved_state_digest(
             last_session=self.last_session,
             source_cutoff_session=self.source_cutoff_session,
@@ -1764,12 +1769,16 @@ class I3CheckpointState:
 
     @property
     def resolved_content_digest(self) -> str:
-        return stable_digest(
+        if self._content_digest is not None:
+            return self._content_digest
+        digest = stable_digest(
             {
                 "resolved_partition_map": [item.to_dict() for item in self.resolved_partition_map],
                 "terminal_row_versions": [item.to_dict() for item in self.terminal_row_versions],
             }
         )
+        object.__setattr__(self, "_content_digest", digest)
+        return digest
 
     @property
     def rebuild_basis_digest(self) -> str:
@@ -1812,22 +1821,32 @@ class I3CheckpointState:
 
     @property
     def checkpoint_id(self) -> str:
-        return stable_digest(
+        if self._checkpoint_id is not None:
+            return self._checkpoint_id
+        return self._id_for_payload(self.identity_payload())
+
+    def _id_for_payload(self, payload: dict[str, object]) -> str:
+        if self._checkpoint_id is not None:
+            return self._checkpoint_id
+        digest = stable_digest(
             {
                 "namespace": I3_CHECKPOINT_NAMESPACE,
                 "rule_version": I3_CHECKPOINT_RULE_VERSION,
-                **self.identity_payload(),
+                **payload,
             }
         )
+        object.__setattr__(self, "_checkpoint_id", digest)
+        return digest
 
     def to_dict(self) -> dict[str, object]:
+        payload = self.identity_payload()
         return {
             "authoritative": False,
-            "checkpoint_id": self.checkpoint_id,
+            "checkpoint_id": self._id_for_payload(payload),
             "checkpoint_role": I3_CHECKPOINT_ROLE,
             "namespace": I3_CHECKPOINT_NAMESPACE,
             "rule_version": I3_CHECKPOINT_RULE_VERSION,
-            **self.identity_payload(),
+            **payload,
         }
 
     def canonical_bytes(self) -> bytes:

@@ -361,6 +361,12 @@ def test_checkpoint_deterministic_roundtrip_and_exact_loader() -> None:
     checkpoint = _checkpoint()
     content = checkpoint.canonical_bytes()
     pin = checkpoint.exact_pin(path="manifests/silver/i3/checkpoint.json")
+    # Pinned before the digest-reuse optimization; old and new stored bytes must agree.
+    assert pin.sha256 == "fc14ba76e615a42d240f9ef4ed1348326d722cbd53e6922f4233b9ab300a82c0"
+    assert (
+        checkpoint.checkpoint_id
+        == "f6f846a1536079720ac092835b861446f6d8dbcaca39426471bbc5bb831de67b"
+    )
 
     assert I3CheckpointState.from_dict(checkpoint.to_dict()) == checkpoint
     assert checkpoint.canonical_bytes() == content
@@ -902,8 +908,21 @@ def test_exact_pin_cache_reads_once_and_rejects_same_path_different_pin() -> Non
 
 def test_checkpoint_ids_and_digests_are_recomputed_on_load() -> None:
     checkpoint = _checkpoint()
-    for field in ("checkpoint_id", "resolved_content_digest", "rebuild_basis_digest"):
+    for field in (
+        "checkpoint_id",
+        "resolved_content_digest",
+        "resolved_state_digest",
+        "rebuild_basis_digest",
+    ):
         document = checkpoint.to_dict()
         document[field] = _digest(f"tampered-{field}")
         with pytest.raises(I3CheckpointError, match="does not reproduce"):
             I3CheckpointState.from_dict(document)
+
+    with pytest.raises(I3CheckpointError, match="resolved state differs"):
+        replace(checkpoint, calendar_digest=_digest("changed-calendar"))
+    subject = checkpoint.unresolved_subjects[0]
+    assert (
+        replace(subject, subject_key="different").unresolved_subject_id
+        != subject.unresolved_subject_id
+    )

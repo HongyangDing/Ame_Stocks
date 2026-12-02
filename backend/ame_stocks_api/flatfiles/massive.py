@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 
 from ame_stocks_api.artifacts import now_utc, safe_relative_path, sha256_file, write_json_atomic
 from ame_stocks_api.flatfiles.plan import FlatFileObject
@@ -43,6 +44,18 @@ class _S3Client(Protocol):
 
 class FlatFileDownloadError(RuntimeError):
     """Raised when a Flat File cannot be safely downloaded or validated."""
+
+
+def _s3_error(operation: str, exc: ClientError) -> FlatFileDownloadError:
+    # Provider messages and headers can contain request details. Expose only the numeric status.
+    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    detail = f" (HTTP {status})" if type(status) is int and 100 <= status <= 599 else ""
+    hint = (
+        "; check Stocks Flat Files access, exchange agreements, and the S3 credentials"
+        if status == 403
+        else ""
+    )
+    return FlatFileDownloadError(f"Massive S3 {operation} failed{detail}{hint}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,12 +331,16 @@ class MassiveFlatFileDownloader:
                 body.close()
         except FlatFileDownloadError:
             raise
+        except ClientError as exc:
+            raise _s3_error("object read", exc) from None
         except Exception as exc:
             raise FlatFileDownloadError("Massive S3 object stream was interrupted") from exc
 
     def _remote_metadata(self, item: FlatFileObject) -> dict[str, object]:
         try:
             response = self._client.head_object(Bucket=self.bucket, Key=item.object_key)
+        except ClientError as exc:
+            raise _s3_error("object metadata request", exc) from None
         except Exception as exc:
             raise FlatFileDownloadError("Massive S3 object metadata request failed") from exc
         try:

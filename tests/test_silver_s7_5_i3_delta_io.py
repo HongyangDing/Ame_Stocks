@@ -836,6 +836,42 @@ def _integration_fixture(root: Path):
     return delta_spec, parent, loaded, target_rows
 
 
+def test_exact_artifact_returns_only_the_same_bytes_that_matched_its_pin(
+    tmp_path, monkeypatch
+) -> None:
+    first = b"first"
+    reads = iter((first, b"other"))
+    monkeypatch.setattr(delta_io, "_read_exact_path", lambda *_: next(reads))
+    pin = ArtifactPin(
+        path="test/a.json", sha256=hashlib.sha256(first).hexdigest(), bytes=len(first)
+    )
+    assert delta_io._read_exact_artifact(tmp_path, pin) == first
+    with pytest.raises(delta_io.I3DeltaIOError, match="differs from pin"):
+        delta_io._read_exact_artifact(tmp_path, pin)
+
+
+@pytest.mark.parametrize(
+    ("invalid", "reason"),
+    [
+        ({"ticker": "X", "extra": 1}, "fields differ"),
+        ({}, "fields differ"),
+        ({"ticker": None}, "forbidden null"),
+        ({"ticker": 42}, "exact v1 shape"),
+    ],
+)
+def test_batch_shape_validation_checks_rows_after_first_batch(monkeypatch, invalid, reason) -> None:
+    schema = pa.schema([pa.field("ticker", pa.string(), nullable=False)])
+    monkeypatch.setattr(
+        delta_io.streaming,
+        "S7_DERIVED_CONTRACTS",
+        {"universe_daily": SimpleNamespace(arrow_schema=schema)},
+    )
+    valid = {"ticker": "X"}
+    delta_io._validate_resolved_row_shapes([valid] * 1025)
+    with pytest.raises(delta_io.I3DeltaIOError, match=reason):
+        delta_io._validate_resolved_row_shapes([valid] * 1024 + [invalid])
+
+
 def test_selected_i2_join_rejects_version_and_observation_tampering() -> None:
     spec = replace(
         _base_run_spec(),

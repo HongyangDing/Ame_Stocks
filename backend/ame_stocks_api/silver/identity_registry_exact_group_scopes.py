@@ -706,25 +706,37 @@ def _replay_selected_parents(
     candidate: S7ExactGroupHistoryCandidate,
 ) -> Mapping[tuple[str, date], ProviderRowAttestation | None]:
     selected: dict[tuple[str, date], ProviderRowAttestation | None] = {}
+    # Bind the authenticated manifests once per ticker, not once per trading day.
+    manifest_pins = {
+        ticker: (evidence.manifest_id, evidence.candidate_relative_path, evidence.sha256)
+        for ticker, evidence in evidence_by_ticker.items()
+    }
+    assets_by_date: dict[tuple[str, date], list[ProviderRowAttestation]] = {}
+    universe_by_date: dict[tuple[str, date], list[ProviderRowAttestation]] = {}
+    for ticker, evidence in evidence_by_ticker.items():
+        for target, attestations in (
+            (assets_by_date, evidence.asset_attestations),
+            (universe_by_date, evidence.universe_attestations),
+        ):
+            for item in attestations:
+                target.setdefault((ticker, _attestation_session(item)), []).append(item)
     for slot in slots:
         ticker = str(slot["ticker"])
         session = slot["session_date"]
         if type(session) is not date:
             raise IdentityRegistryExactGroupScopeError("slot session is not a date")
-        evidence = evidence_by_ticker[ticker]
         if (
             slot["review_scope_set_id"] != candidate.review_scope_set_id
-            or slot["exact_group_evidence_manifest_id"] != evidence.manifest_id
-            or slot["exact_group_evidence_manifest_path"] != evidence.candidate_relative_path
-            or slot["exact_group_evidence_manifest_sha256"] != evidence.sha256
+            or (
+                slot["exact_group_evidence_manifest_id"],
+                slot["exact_group_evidence_manifest_path"],
+                slot["exact_group_evidence_manifest_sha256"],
+            )
+            != manifest_pins[ticker]
         ):
             raise IdentityRegistryExactGroupScopeError("slot/evidence manifest binding differs")
-        assets = tuple(
-            item for item in evidence.asset_attestations if _attestation_session(item) == session
-        )
-        universes = tuple(
-            item for item in evidence.universe_attestations if _attestation_session(item) == session
-        )
+        assets = assets_by_date.get((ticker, session), ())
+        universes = universe_by_date.get((ticker, session), ())
         exact_assets = tuple(
             item
             for item in assets
