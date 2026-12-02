@@ -8,7 +8,7 @@ can be inspected and reproduced.
 
 The project has passed the **Bronze data checkpoint** for the catalog frozen on 2026-07-12 and is
 now at **Silver Phase 4 with S1–S12 complete, two independent unadjusted daily price sources,
-and S13 minute bars at the pilot stage**:
+and S13 minute bars in the split-volume Full stage**:
 
 - ten years of full-market minute/day aggregate Flat Files and 29 required REST research
   datasets (31 dataset families in total) are stored immutably on the remote data volume;
@@ -86,9 +86,11 @@ and S13 minute bars at the pilot stage**:
   preserves all 24,460,838 archived REST Daily Market Summary rows across 2,511 sessions.
   Its independently verified comparison with S11 is diagnostic; neither product fills or overrides
   the other.
-- The [S13 minute-bar pilot](docs/silver-s13-minute-pilot.md) replayed a normal and a half session
-  byte-for-byte (2,684,739 rows). Full-history output is estimated at 56–68 GB against 32.6 GB of
-  writable headroom at measurement time. No minute-bar release has been published.
+- [S13 minute bars](docs/silver-s13-minute-pilot.md) replayed a normal and a half session
+  byte-for-byte (2,684,739 rows). The resumable Full builds 2,513 audited trading days across
+  two physical disks: through 2022-02-28 on the system disk and later days on the data disk.
+  It preserves 20 / 40 GiB respectively and checkpoints only after a source-to-Parquet readback.
+  Full readiness is not publication; the build does not update release pointers or start S14.
 
 The final strict full audit is
 `/mnt/HC_Volume_106309665/american_stocks/manifests/audits/bronze/full-2026-07-12-v9.json`

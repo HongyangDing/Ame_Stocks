@@ -291,7 +291,7 @@ def _summary(bars: pl.DataFrame) -> dict[str, object]:
     }
 
 
-def _write_candidate(path: Path, bars: pl.DataFrame, schema: pa.Schema) -> None:
+def _write_candidate(path: Path | BinaryIO, bars: pl.DataFrame, schema: pa.Schema) -> None:
     with pq.ParquetWriter(
         path,
         schema,

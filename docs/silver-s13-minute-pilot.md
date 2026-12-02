@@ -1,7 +1,7 @@
-# S13 未复权分钟线：先验证两天，再决定全量
+# S13 未复权分钟线：两日试跑与分盘全量
 
 S13 消费已经归档的 [Massive Minute Aggregates](https://massive.com/docs/flat-files/stocks/minute-aggregates)。
-这个入口一次只读一个明确交易日和对应的 S7.5 身份，不调用供应商 API。它在
+单日 `pilot` 入口只读一个明确交易日和对应的 S7.5 身份，不调用供应商 API。它在
 `staging/silver` 内临时写一个 Parquet，校验后清除；**不发布 release，不修改任何上游指针**。
 
 ```bash
@@ -42,7 +42,7 @@ POLARS_MAX_THREADS=2 OPENBLAS_NUM_THREADS=1 .venv/bin/python -m ame_stocks_api.c
 总字节。两天不是统计置信区间。已有规则：数据盘低于 60 GiB 预警，预计低于 40 GiB
 不得启动全量；不删除 Bronze、旧 release 或审计证据来腾空间。S14 不在本次范围内。
 
-## 2026-12-02 远程实测：样本通过，全量受磁盘限制
+## 2026-12-02 单盘试跑记录：样本通过，单盘不足
 
 部署版本 `677fff7`。普通日和半日市各在独立进程中串行试跑两次；每次都完成原始八字段
 逐行还原，第二次生成的 Parquet 与首次的 SHA-256 完全相同。以下资源数取首次，耗时包含
@@ -77,4 +77,40 @@ ticker 数与[既有 Bronze 市场审计](bronze-audit-2026-07-12.md)一致。
 光重复绑定就约 8.2 小时。正式构建应每次固定并复用一份不可变快照，每个交易日只按
 该日源文件、身份分区和转换规则判断是否重建，不因日更推进全局指针而重做历史。按实测
 单行耗时外推，单进程转换、写盘和回读部分约 **2.6–3.3 小时**，不含正式发布和其他负载波动，
-不是全量运行承诺。**未启动 S13 全量或 S14。**
+不是全量运行承诺。该轮单日试跑没有启动 S13 全量或 S14。
+
+## 分盘 Full：构建、暂停和续跑
+
+不扩容，不迁移 Bronze、Docker 或已有 release。输入固定为独立分钟审计
+`full-2026-07-12-v5.json`（SHA-256 `d5a2e03a2c04f9f3fc4157b5499ed14c4f7ed61ca9ad65662b0918613243009d`）
+及首次运行锁定的不可变 S7.5 快照。即使上游随后日更，续跑仍读原快照并按每个交易日绑定身份。
+
+| 交易日期（含首尾） | 天数 | 成品位置 | 保留线 | 预估新增 |
+| --- | ---: | --- | ---: | ---: |
+| 2016-07-11 至 2022-02-28 | 1,420 | 系统盘 `/srv/american-stocks-s13` | 20 GiB | 35.54 GB |
+| 2022-03-01 至 2026-07-09 | 1,093 | 数据盘 `/mnt/HC_Volume_106309665/american_stocks` | 40 GiB | 32.70 GB |
+
+这里 GB 为十进制，GiB 为二进制。预估取各日的行数与 gzip 两种样本外推中的较大值，不是上限。
+开始/续跑先评估两盘能否承受剩余分区；每天开始前、写 Parquet 的每个数据块之前均复查两盘真实可用空间，
+另外预留 16 MiB 给目录和进度记录。任一盘不足即结束本次进程（`paused_space`，退出码 75），
+不会靠侵占保留空间或清理其他文件继续。当其他服务也占用磁盘时，这约束的是 S13 自身，不是系统配额。
+
+在部署目录执行以下命令；`build` 只允许这一固定日期范围，一个进程串行处理。先验证边界两日，
+再用同一参数启动全量。中断或到线后，只需在空间恢复时重新执行不带 `--probe` 的命令：
+
+```bash
+data=/mnt/HC_Volume_106309665/american_stocks
+system=/srv/american-stocks-s13
+export POLARS_MAX_THREADS=2 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+.venv/bin/python -m ame_stocks_api.cli.silver_minute_bars build --data-root "$data" --system-root "$system" --probe
+.venv/bin/python -m ame_stocks_api.cli.silver_minute_bars build --data-root "$data" --system-root "$system"
+.venv/bin/python -m ame_stocks_api.cli.silver_minute_bars status --data-root "$data"
+```
+
+两盘使用同一相对目录 `silver/schema=v1/market/minute_unadjusted/session_date=…/partition_id=…/bars.parquet`。
+每日回读并逐行还原八个源字段，核对当日身份派生值、排序、行数及重复键；成品同盘就位，不产生第二份拷贝。
+数据盘的 `manifests/silver/s13/minute_unadjusted/full-20160711-20260709-v1/` 保存一个逐日进度库：
+只登记已验证的完整分区。续跑复核已登记文件的大小、SHA 和 Parquet 行数，不重新转换它们。
+若中断在就位与登记之间，只补验原文件，不覆盖它。输入或已登记成品不符则报错，不通过清理或降级掩盖。
+全部 2,513 日都通过后才生成 `FULL_READY.json`，按日给出盘符、相对路径、SHA 和质量统计。
+该清单是构建结果，不是对外发布；本命令不写任何 `CURRENT` 或启动 S14。
