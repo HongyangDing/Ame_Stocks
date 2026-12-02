@@ -621,10 +621,16 @@ class S11DayBarReader:
     _partitions: dict[date, tuple[ArtifactPin, int]]
     identity_ready_from: date | None = None
     identity_ready_through: date | None = None
+    release_available_session: date | None = None
 
     @property
     def sessions(self) -> tuple[date, ...]:
         return tuple(self._partitions)
+
+    def partition_pin(self, session: date) -> tuple[ArtifactPin, int] | None:
+        """Expose a date-local artifact and its declared row count for downstream QA."""
+
+        return self._partitions.get(session)
 
     def read(self, session: date, *, require_identity: bool = False) -> pa.Table:
         if require_identity and (
@@ -663,7 +669,9 @@ def open_s11_day_bars(
             day.partition.session_date: (day.partition.artifact, day.partition.row_count)
             for day in selected.days
         }
-        return S11DayBarReader(root, pin, _SCHEMA, partitions, *selected.identity_bounds)
+        return S11DayBarReader(
+            root, pin, _SCHEMA, partitions, *selected.identity_bounds, selected.available
+        )
     else:
         if as_of_session is not None:
             raise S11DayBarError("legacy S11 has no publication-time guarantee")

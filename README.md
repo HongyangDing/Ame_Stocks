@@ -169,6 +169,10 @@ only for new or affected sessions during an update. It publishes under a separat
 reports the raw and identity-ready dates separately.
 Both versions can be read or verified by release ID. Strategy eligibility also applies security,
 liquidity, and entitlement rules.
+S12 uses `ame-silver-daily-rest build` for independent unadjusted REST daily bars. It keeps the
+provider window end, scheduled exchange close, and project availability separate. S11 is a pinned
+comparison only. Updates and verification are documented in
+[docs/silver-s12-daily-rest.md](docs/silver-s12-daily-rest.md).
 For S4, the approved schemas are loaded by
 [asset_contract.py](backend/ame_stocks_api/silver/asset_contract.py); the manifest-bound reader and
 session-bounded pure transform live in

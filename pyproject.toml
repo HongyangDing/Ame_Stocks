@@ -75,6 +75,7 @@ ame-silver-identity-publish = "ame_stocks_api.cli.silver_identity_materializatio
 ame-silver-ipos = "ame_stocks_api.cli.silver_ipos:main"
 ame-silver-corporate-actions = "ame_stocks_api.cli.silver_corporate_actions:main"
 ame-silver-day-bars = "ame_stocks_api.cli.silver_day_bars:main"
+ame-silver-daily-rest = "ame_stocks_api.cli.silver_daily_rest:main"
 ame-view-parquet = "ame_stocks_api.cli.parquet_view:main"
 
 [tool.pytest.ini_options]
