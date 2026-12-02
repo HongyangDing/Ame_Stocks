@@ -7,8 +7,8 @@ can be inspected and reproduced.
 ## Current milestone
 
 The project has passed the **Bronze data checkpoint** for the catalog frozen on 2026-07-12 and is
-now at **Silver Phase 4 with S1–S11 complete and the S7.5 identity bedrock, event layers, and
-unadjusted Day Flat File bars factor-ready**:
+now at **Silver Phase 4 with S1–S12 complete, two independent unadjusted daily price sources,
+and S13 minute bars at the pilot stage**:
 
 - ten years of full-market minute/day aggregate Flat Files and 29 required REST research
   datasets (31 dataset families in total) are stored immutably on the remote data volume;
@@ -82,6 +82,12 @@ unadjusted Day Flat File bars factor-ready**:
   `09b697840c5318d3a355d0eee4f54f11175f127aaadf89a9fbb40be042fcc6f7` is the date-bound
   baseline for subsequent market data stages. Its completion marker is under
   `manifests/silver/s11/provider_day_flat_v2/`.
+- S12 release `ada30bba4737351b7e31ed42d2aa01ad7a7a891e1f596706476f4941c079a509`
+  preserves all 24,460,838 archived REST Daily Market Summary rows across 2,511 sessions.
+  Its independently verified comparison with S11 is diagnostic; neither product fills or overrides
+  the other.
+- S13 has a [one-session minute-bar pilot](docs/silver-s13-minute-pilot.md). It checks date-local
+  identity, sparse market windows and disk usage without publishing a minute-bar release.
 
 The final strict full audit is
 `/mnt/HC_Volume_106309665/american_stocks/manifests/audits/bronze/full-2026-07-12-v9.json`

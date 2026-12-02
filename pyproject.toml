@@ -14,6 +14,7 @@ dependencies = [
   "exchange-calendars==4.13.2",
   "fastapi>=0.139,<0.140",
   "httpx2>=2.5,<3",
+  "numpy>=1.26,<3",
   "pandas>=3.0,<3.1",
   "polars>=1.42,<1.43",
   "pyarrow>=25,<26",
@@ -76,6 +77,7 @@ ame-silver-ipos = "ame_stocks_api.cli.silver_ipos:main"
 ame-silver-corporate-actions = "ame_stocks_api.cli.silver_corporate_actions:main"
 ame-silver-day-bars = "ame_stocks_api.cli.silver_day_bars:main"
 ame-silver-daily-rest = "ame_stocks_api.cli.silver_daily_rest:main"
+ame-silver-minute-bars = "ame_stocks_api.cli.silver_minute_bars:main"
 ame-view-parquet = "ame_stocks_api.cli.parquet_view:main"
 
 [tool.pytest.ini_options]

@@ -66,7 +66,6 @@ S11_DAY_BAR_CURRENT_MARKER_PATH: Final = (
 _RELEASE_ROOT: Final = "manifests/silver/s11/provider_day_flat/releases"
 _DATA_ROOT: Final = "silver/schema=v1/market/provider_day_flat"
 _MANIFEST_ROOT: Final = "manifests/massive/flatfiles/day_aggregates"
-_SOURCE_ROOT: Final = "bronze/massive/flatfiles/us_stocks_sip/day_aggs_v1"
 _PROVIDER: Final = "massive"
 _NEW_YORK: Final = ZoneInfo("America/New_York")
 _CSV_COLUMNS: Final = (
@@ -219,16 +218,26 @@ def load_flat_day_source_inventory(
 def _read_flat_day_manifest(
     root: Path, relative: str, *, check_source_content: bool = True
 ) -> FlatDaySource:
-    prefix = f"{_MANIFEST_ROOT}/"
+    return read_sip_aggregate_manifest(
+        root, relative, FlatFileDataset.DAY_AGGREGATES, check_source_content=check_source_content
+    )
+
+
+def read_sip_aggregate_manifest(
+    root: Path, relative: str, dataset: FlatFileDataset, *, check_source_content: bool = True
+) -> FlatDaySource:
+    """Pin one daily SIP gzip object; Day and Minute share a format, not a namespace."""
+    prefix = f"manifests/massive/flatfiles/{dataset.value}/"
+    label = f"{dataset.value} Flat File"
     if (
         not relative.startswith(prefix)
         or "/" in relative[len(prefix) :]
         or not relative.endswith(".json")
     ):
-        raise S11DayBarError("Day Flat File manifest path is outside its namespace")
+        raise S11DayBarError(f"{label} manifest path is outside its namespace")
     path = safe_relative_path(root, relative)
-    manifest_pin = _pin_file(root, relative, label="Day Flat File manifest")
-    document = _read_exact_json(root, manifest_pin, label="Day Flat File manifest")
+    manifest_pin = _pin_file(root, relative, label=f"{label} manifest")
+    document = _read_exact_json(root, manifest_pin, label=f"{label} manifest")
     required = {
         "bucket",
         "completed_at",
@@ -246,14 +255,14 @@ def _read_flat_day_manifest(
         "updated_at",
     }
     if set(document) != required:
-        raise S11DayBarError(f"Day Flat File manifest fields differ: {relative}")
-    session = _iso_date(document["session_date"], "Day Flat File session_date")
+        raise S11DayBarError(f"{label} manifest fields differ: {relative}")
+    session = _iso_date(document["session_date"], f"{label} session_date")
     if path.stem != session.isoformat():
-        raise S11DayBarError("Day Flat File manifest filename and session differ")
-    item = FlatFileObject(FlatFileDataset.DAY_AGGREGATES, session)
+        raise S11DayBarError(f"{label} manifest filename and session differ")
+    item = FlatFileObject(dataset, session)
     if (
         document["flat_file_manifest_schema_version"] != 1
-        or document["dataset"] != FlatFileDataset.DAY_AGGREGATES.value
+        or document["dataset"] != dataset.value
         or document["bucket"] != "flatfiles"
         or document["endpoint"] != "https://files.massive.com"
         or document["status"] != "complete"
@@ -261,34 +270,32 @@ def _read_flat_day_manifest(
         or document["object_id"] != item.object_id
         or document["object_key"] != item.object_key
     ):
-        raise S11DayBarError("Day Flat File manifest identity or terminal state is invalid")
-    output = _mapping(document["output"], "Day Flat File output")
+        raise S11DayBarError(f"{label} manifest identity or terminal state is invalid")
+    output = _mapping(document["output"], f"{label} output")
     if set(output) != {"bytes", "csv_header", "path", "sha256"}:
-        raise S11DayBarError("Day Flat File output fields differ")
-    expected_source = (
-        f"{_SOURCE_ROOT}/{session.year:04d}/{session.month:02d}/{session.isoformat()}.csv.gz"
-    )
+        raise S11DayBarError(f"{label} output fields differ")
+    expected_source = f"bronze/massive/flatfiles/{item.object_key}"
     if output["path"] != expected_source or output["csv_header"] != list(_CSV_COLUMNS):
-        raise S11DayBarError("Day Flat File output path or CSV header differs")
+        raise S11DayBarError(f"{label} output path or CSV header differs")
     source_path = safe_relative_path(root, output["path"])
     if not source_path.is_file() or source_path.is_symlink():
-        raise S11DayBarError("Day Flat File source object is missing or unsafe")
-    source_bytes = _positive_int(output["bytes"], "Day Flat File output bytes")
-    source_sha = _sha256(output["sha256"], "Day Flat File output SHA-256")
+        raise S11DayBarError(f"{label} source object is missing or unsafe")
+    source_bytes = _positive_int(output["bytes"], f"{label} output bytes")
+    source_sha = _sha256(output["sha256"], f"{label} output SHA-256")
     if source_path.stat().st_size != source_bytes or (
         check_source_content and sha256_file(source_path) != source_sha
     ):
-        raise S11DayBarError(f"Day Flat File source differs from manifest: {session}")
-    remote = _mapping(document["remote"], "Day Flat File remote metadata")
+        raise S11DayBarError(f"{label} source differs from manifest: {session}")
+    remote = _mapping(document["remote"], f"{label} remote metadata")
     if set(remote) != {"content_length", "etag", "last_modified"}:
-        raise S11DayBarError("Day Flat File remote metadata fields differ")
+        raise S11DayBarError(f"{label} remote metadata fields differ")
     if _positive_int(remote["content_length"], "remote content_length") != source_bytes:
-        raise S11DayBarError("Day Flat File remote and local byte counts differ")
-    completed = _utc_datetime(document["completed_at"], "Day Flat File completed_at")
-    created = _utc_datetime(document["created_at"], "Day Flat File created_at")
-    updated = _utc_datetime(document["updated_at"], "Day Flat File updated_at")
+        raise S11DayBarError(f"{label} remote and local byte counts differ")
+    completed = _utc_datetime(document["completed_at"], f"{label} completed_at")
+    created = _utc_datetime(document["created_at"], f"{label} created_at")
+    updated = _utc_datetime(document["updated_at"], f"{label} updated_at")
     if created > completed or updated < completed:
-        raise S11DayBarError("Day Flat File manifest lifecycle timestamps are inconsistent")
+        raise S11DayBarError(f"{label} manifest lifecycle timestamps are inconsistent")
     available, _ = first_xnys_open_after(completed)
     return FlatDaySource(
         session_date=session,
