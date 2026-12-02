@@ -50,4 +50,19 @@ manifests/silver/s12/provider_daily_rest/releases/release_id=<id>/manifest.json
 manifests/silver/s12/provider_daily_rest/CURRENT.json
 ```
 
+## 2026-12-02 正式发布与验收
+
+- Release ID 为 `ada30bba4737351b7e31ed42d2aa01ad7a7a891e1f596706476f4941c079a509`，
+  manifest SHA-256 为 `43b9e989672b7d1cee28f4a052681d4e314a765341c4febec140a930c05b61da`，
+  发布可用日为 2026-12-02。
+- 覆盖 2016-07-13 至 2026-07-09 的 2,511 个交易日，共 24,460,838 行。
+  18,072,915 行具有同日身份；452 条同日资产碰撞行排除后，
+  18,072,463 行进入研究子集。无丢行、无非规范 REST 时间戳。
+- VWAP 和笔数各缺失 143,676 行，保留 null。与 S11 有 24,452,482 个共同 ticker-day，
+  REST 独有 8,356 个，Flat 独有 64 个。成交量有 8,643,243 个差异，不能在因子输入中混用。
+- Parquet 共 3,248,525,446 bytes。构建耗时 419.89 秒，独立全量逐值复验耗时
+  482.65 秒；原 Bronze 双产品审计的覆盖、可比字段数量和各字段差异数全部重现。
+- 无输入变化时重跑耗时 5.84 秒，复用全部 2,511 个分区和同一 release，不重算对账。
+  S11 与 S7.5 当前指针的校验值不变。
+
 参考 [Massive Daily Market Summary](https://massive.com/docs/rest/stocks/aggregates/daily-market-summary)。
