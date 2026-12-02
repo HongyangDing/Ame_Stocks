@@ -58,7 +58,10 @@ from ame_stocks_api.silver.asset_incremental_contract import (
     S4SessionRunSpec,
 )
 from ame_stocks_api.silver.asset_release_set import AssetReleaseSet
-from ame_stocks_api.silver.calendar_artifact import load_xnys_calendar_artifact
+from ame_stocks_api.silver.calendar_artifact import (
+    load_xnys_calendar_artifact,
+    require_xnys_calendar_extension,
+)
 from ame_stocks_api.silver.contracts import ReleaseManifest, arrow_schema_digest
 from ame_stocks_api.silver.identity_registry_workflow import (
     LoadedRegistryReleaseSet,
@@ -101,6 +104,7 @@ from ame_stocks_api.silver.incremental_i3_production import (
     I3ProductionPreparedRowVersion,
 )
 from ame_stocks_api.silver.incremental_i3_production_contract import (
+    I3ProductionCalendarPin,
     I3ProductionDatasetIndex,
     I3ProductionI2ReceiptPin,
     I3ProductionOutputStorage,
@@ -941,6 +945,14 @@ def build_production_delta_run_spec(
         artifact=config.i2_receipt_artifact,
         receipt_available_session=i2_receipt.receipt_available_session,
     )
+    i2_spec = _read_i2_run_spec(root, i2_receipt)
+    calendar = parent_spec.calendar
+    if i2_spec.calendar_artifact != calendar.artifact:
+        calendar = I3ProductionCalendarPin(
+            calendar_artifact_id=i2_spec.calendar_artifact_id,
+            artifact=i2_spec.calendar_artifact,
+            available_session=max(calendar.available_session, i2_receipt.receipt_available_session),
+        )
     candidate = I3ProductionRunSpec(
         run_kind=I3ProductionRunKind.DELTA,
         terminal_session=target_session,
@@ -952,7 +964,7 @@ def build_production_delta_run_spec(
         s4_v1_source=parent_spec.s4_v1_source,
         identity_policy_bundle=parent_spec.identity_policy_bundle,
         identity_policy_bundle_artifact=parent_spec.identity_policy_bundle_artifact,
-        calendar=parent_spec.calendar,
+        calendar=calendar,
         v2_contracts=production_v2_contract_pins(),
         i2_receipts=(i2_pin,),
         resource_caps=config.resource_caps,
@@ -1091,6 +1103,18 @@ def _artifact_pin_from_path_sha(root: Path, path: str, sha256: str) -> ArtifactP
     )
 
 
+def _read_i2_run_spec(root: Path, receipt: S4SessionRunReceipt) -> S4SessionRunSpec:
+    content = _read_exact_artifact(root, receipt.run_spec_artifact)
+    spec = S4SessionRunSpec.from_dict(_strict_json(content))
+    if (
+        _canonical_json_bytes(spec.to_dict()) != content
+        or spec.run_spec_id != receipt.run_spec_id
+        or spec.source_binding.source_binding_id != receipt.source_binding_id
+    ):
+        raise I3DeltaIOError("I2 preflight RunSpec differs from its receipt")
+    return spec
+
+
 def _expand_i2_declared_artifacts(
     root: Path,
     receipt: S4SessionRunReceipt,
@@ -1099,14 +1123,12 @@ def _expand_i2_declared_artifacts(
 ) -> tuple[ArtifactPin, ...]:
     """Expand the exact I2 receipt into the payloads its authenticator reads."""
 
-    content = _read_exact_artifact(root, receipt.run_spec_artifact)
-    i2_spec = S4SessionRunSpec.from_dict(_strict_json(content))
+    i2_spec = _read_i2_run_spec(root, receipt)
     if (
-        _canonical_json_bytes(i2_spec.to_dict()) != content
-        or i2_spec.run_spec_id != receipt.run_spec_id
-        or i2_spec.source_binding.source_binding_id != receipt.source_binding_id
+        i2_spec.calendar_artifact != run_spec.calendar.artifact
+        or i2_spec.calendar_artifact_id != run_spec.calendar.calendar_artifact_id
     ):
-        raise I3DeltaIOError("I2 preflight RunSpec differs from its receipt")
+        raise I3DeltaIOError("I3 DELTA must use the exact I2 calendar")
     parent_content = _read_exact_artifact(root, i2_spec.parent_frontier.artifact)
     expanded: list[ArtifactPin] = [
         receipt.run_spec_artifact,
@@ -1303,6 +1325,8 @@ def _preflight_delta_input_envelope(
     if loaded_parent is None:
         raise I3DeltaIOError("delta preflight lacks an authenticated parent")
     _require_delta_controls(run_spec, parent=loaded_parent)
+    if run_spec.calendar != loaded_parent.run_spec.calendar:
+        _check_delta_calendar_extension(root, loaded_parent.run_spec.calendar, run_spec.calendar)
     minimum_disk = _check_live_resources(root, run_spec)
 
     parent_boundary = _delta_parent_boundary(loaded_parent)
@@ -3720,9 +3744,27 @@ def _require_delta_controls(
         or run_spec.native_v2_migration_id != parent.run_spec.native_v2_migration_id
         or run_spec.transform_semantics_digest != parent.run_spec.transform_semantics_digest
         or run_spec.identity_policy_bundle != parent.run_spec.identity_policy_bundle
-        or run_spec.calendar != parent.run_spec.calendar
     ):
         raise I3DeltaIOError("delta RunSpec differs from its authenticated exact parent")
+
+
+def _check_delta_calendar_extension(
+    root: Path, parent: I3ProductionCalendarPin, child: I3ProductionCalendarPin
+) -> None:
+    if child.artifact == parent.artifact or child.available_session < parent.available_session:
+        raise I3DeltaIOError("delta calendar availability or lineage regressed")
+
+    def load(pin: I3ProductionCalendarPin):
+        artifact = load_xnys_calendar_artifact(
+            root,
+            calendar_artifact_id=pin.calendar_artifact_id,
+            expected_sha256=pin.artifact.sha256,
+        )
+        if len(artifact.content) != pin.artifact.bytes:
+            raise I3DeltaIOError("delta calendar bytes differ from their exact pin")
+        return artifact
+
+    require_xnys_calendar_extension(load(parent), load(child))
 
 
 def _verify_i2_parent_frontier(

@@ -472,15 +472,16 @@ def test_run_delta_prepares_stages_and_marks_factor_ready(
     ready = SimpleNamespace(summary=summary, sentinel_artifact=sentinel)
     ready_config_pin = _pin("factor-ready-config")
     prior = SimpleNamespace(
+        sentinel_artifact=_pin("prior-factor-ready"),
         config=SimpleNamespace(
             delta_completion_artifact=parent_completion,
             delta_deep_attestation_artifact=parent_deep,
             external_figi_resolution_artifact=external,
             completion_available_session=date(2026, 8, 24),
-        )
+        ),
     )
     observed_ready_configs: list[object] = []
-    monkeypatch.setattr(cli, "_prepare_delta", lambda *_args: prepared)
+    monkeypatch.setattr(cli, "_prepare_delta", lambda *_args, **_kwargs: prepared)
     monkeypatch.setattr(cli, "_stage_delta", lambda *_args: staged)
     monkeypatch.setattr(cli, "_load_current_s75", lambda *_args, **_kwargs: prior)
     monkeypatch.setattr(
@@ -494,7 +495,9 @@ def test_run_delta_prepares_stages_and_marks_factor_ready(
     monkeypatch.setattr(
         cli,
         "stage_s75_completion",
-        lambda root, pin: ready,
+        lambda root, pin, *, expected_current: (
+            ready if expected_current == prior.sentinel_artifact else None
+        ),
     )
 
     code = cli.main(

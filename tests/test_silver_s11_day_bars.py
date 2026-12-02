@@ -475,7 +475,8 @@ def _daily_snapshot(*parts: I3ProductionPartitionPin, label: str = "base") -> Da
 
 
 def test_daily_revision_only_rebuilds_its_date_and_old_releases_remain_readable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first_date, next_date = date(2024, 6, 14), date(2024, 6, 17)
     first_manifest, first_gzip = _write_flat_day(tmp_path, first_date, [_row("AAA", first_date)])
@@ -527,7 +528,10 @@ def test_daily_revision_only_rebuilds_its_date_and_old_releases_remain_readable(
     opened = daily.open_s11_day_bars(tmp_path, release_artifact=appended.release_artifact)
 
     corrected = _write_membership(
-        tmp_path, next_date, _daily_member("AAA", version="corrected"), label="correction",
+        tmp_path,
+        next_date,
+        _daily_member("AAA", version="corrected"),
+        label="correction",
     )
     current = _daily_snapshot(first_pin, corrected, label="correction")
     snapshots[current.marker] = current
@@ -537,8 +541,9 @@ def test_daily_revision_only_rebuilds_its_date_and_old_releases_remain_readable(
         revised = daily.build_s11_day_bars(tmp_path)
     assert [part.reused for part in revised.partitions] == [True, False]
     assert revised.partitions[1].artifact != appended.partitions[1].artifact
-    assert opened.read(next_date)["alias_resolution_version_id"][0].as_py() == (
-        _daily_member("AAA", version="successor")["alias_resolution_version_id"]
+    assert (
+        opened.read(next_date)["alias_resolution_version_id"][0].as_py()
+        == (_daily_member("AAA", version="successor")["alias_resolution_version_id"])
     )
     assert daily.verify_s11_day_bars(tmp_path).release_id == revised.release_id
     assert daily.verify_s11_day_bars(tmp_path, release_id=appended.release_id).release_id == (
@@ -549,9 +554,46 @@ def test_daily_revision_only_rebuilds_its_date_and_old_releases_remain_readable(
     assert legacy_marker.read_bytes() == old_bytes
 
 
+def test_raw_tail_is_retained_but_only_identity_covered_dates_can_feed_research(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first, tail = date(2024, 6, 14), date(2024, 6, 17)
+    for session in (first, tail):
+        _write_flat_day(tmp_path, session, [_row("AAA", session)])
+    before = _write_membership(tmp_path, first, _daily_member("AAA"))
+    snapshot = _daily_snapshot(before)
+    monkeypatch.setattr(daily, "load_daily_identity_snapshot", lambda *_: snapshot)
+
+    pending = daily.build_s11_day_bars(tmp_path)
+    assert (pending.state, pending.raw_through, pending.identity_ready_through) == (
+        "identity_pending",
+        tail,
+        first,
+    )
+    opened = daily.open_s11_day_bars(tmp_path, release_id=pending.release_id)
+    assert opened.read(first, require_identity=True).num_rows == 1
+    assert opened.read(tail)["identity_link_status"].to_pylist() == ["after_s7_5_cutoff"]
+    with pytest.raises(S11DayBarError, match="identity is not ready"):
+        opened.read(tail, require_identity=True)
+    assert daily.verify_s11_day_bars(tmp_path).state == "identity_pending"
+
+    after = _write_membership(tmp_path, tail, _daily_member("AAA", version="current"))
+    snapshot = _daily_snapshot(before, after, label="catchup")
+    ready = daily.build_s11_day_bars(tmp_path)
+    assert ready.state == "factor_ready_for_s12"
+    assert ready.identity_ready_through == tail
+    assert ready.partitions[0].artifact == pending.partitions[0].artifact
+    assert ready.partitions[1].artifact != pending.partitions[1].artifact
+    assert daily.read_s11_day_partition(tmp_path, tail, require_identity=True).num_rows == 1
+    assert opened.read(tail)["identity_link_status"].to_pylist() == ["after_s7_5_cutoff"]
+
+
 @pytest.mark.parametrize("modified", ["bronze", "parquet"])
 def test_daily_append_refuses_same_size_change_to_reused_artifact(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, modified: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    modified: str,
 ) -> None:
     session, next_session = date(2024, 6, 14), date(2024, 6, 17)
     _, source = _write_flat_day(tmp_path, session, [_row("AAA", session)])
@@ -573,7 +615,8 @@ def test_daily_append_refuses_same_size_change_to_reused_artifact(
 
 
 def test_external_figi_requires_binding_date_exact_membership_and_availability(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     a, b, c = date(2024, 6, 14), date(2024, 6, 17), date(2024, 6, 18)
     member = _daily_member("AAA", eligible=False)
@@ -582,7 +625,9 @@ def test_external_figi_requires_binding_date_exact_membership_and_availability(
     recycled = _write_membership(tmp_path, c, {**member, "observed_cik_normalized": "0000000002"})
     attempt = figi.ExternalFigiResolutionAttempt(
         resolution_key_id=figi.external_figi_resolution_key(
-            ticker="AAA", primary_exchange_mic="XNAS", observed_cik_normalized="0000000001",
+            ticker="AAA",
+            primary_exchange_mic="XNAS",
+            observed_cik_normalized="0000000001",
         ),
         source_partition=target.artifact,
         source_partition_row_count=1,
@@ -604,7 +649,8 @@ def test_external_figi_requires_binding_date_exact_membership_and_availability(
     )
     native = _daily_snapshot(base, target, recycled)
     snapshot = replace(
-        native, completion_available_session=date(2026, 8, 24),
+        native,
+        completion_available_session=date(2026, 8, 24),
         external_available_session=date(2026, 8, 24),
         attempts=((attempt.attempt_id, attempt),),
     )
@@ -629,7 +675,10 @@ def test_external_figi_requires_binding_date_exact_membership_and_availability(
     [("weekend", "coverage differs"), ("empty", "empty S11 source"), ("tail", "coverage differs")],
 )
 def test_daily_build_rejects_non_session_empty_and_missing_tail(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, message: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    message: str,
 ) -> None:
     session = date(2024, 6, 14)
     _write_flat_day(tmp_path, session, [] if kind == "empty" else [_row("AAA", session)])
@@ -644,11 +693,14 @@ def test_daily_build_rejects_non_session_empty_and_missing_tail(
 
 
 def test_publication_clock_is_read_after_materialization_and_bad_numbers_replay(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = date(2024, 6, 14)
     _write_flat_day(
-        tmp_path, session, [
+        tmp_path,
+        session,
+        [
             {**_row("AAA", session), "close": "NaN"},
             {**_row("BBB", session), "transactions": "not-an-integer"},
         ],

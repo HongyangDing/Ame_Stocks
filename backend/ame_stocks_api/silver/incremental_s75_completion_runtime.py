@@ -10,6 +10,7 @@ active daily runtime.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -218,6 +219,8 @@ def prepare_s75_completion(
 def stage_s75_completion(
     data_root: Path,
     config_artifact: ArtifactPin,
+    *,
+    expected_current: ArtifactPin | None = None,
 ) -> S75CompletionResult:
     """Validate the latest DELTA for factor use and write one completion marker."""
 
@@ -234,10 +237,13 @@ def stage_s75_completion(
     document = _marker_document(config_artifact, config, authority, summary)
     content = _canonical(document)
     immutable_relative = s75_immutable_marker_path(summary.terminal_session, document["marker_id"])
-    _write(root, immutable_relative, content)
-    sentinel_path = safe_relative_path(root, S75_CURRENT_MARKER_PATH)
-    reused = sentinel_path.is_file() and sentinel_path.read_bytes() == content
-    sentinel = _replace_current_marker(root, content)
+    sentinel, reused = _advance_current_marker(
+        root,
+        content,
+        summary.terminal_session,
+        expected_current=expected_current,
+        immutable_relative=immutable_relative,
+    )
     return S75CompletionResult(
         config=config,
         config_artifact=config_artifact,
@@ -577,11 +583,61 @@ def _write(root: Path, relative: str, content: bytes) -> ArtifactPin:
     )
 
 
-def _replace_current_marker(root: Path, content: bytes) -> ArtifactPin:
-    """Atomically advance the small current marker after immutable history exists."""
+def _advance_current_marker(
+    root: Path,
+    content: bytes,
+    terminal: date,
+    *,
+    expected_current: ArtifactPin | None,
+    immutable_relative: str | None = None,
+) -> tuple[ArtifactPin, bool]:
+    """Compare and replace the small pointer under one lock; immutable history is untouched."""
 
     destination = safe_relative_path(root, S75_CURRENT_MARKER_PATH)
     destination.parent.mkdir(parents=True, exist_ok=True)
+
+    def make_pin(value: bytes) -> ArtifactPin:
+        return ArtifactPin(
+            path=S75_CURRENT_MARKER_PATH,
+            sha256=hashlib.sha256(value).hexdigest(),
+            bytes=len(value),
+        )
+
+    next_pin = make_pin(content)
+    directory_fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory_fd, fcntl.LOCK_EX)
+        if destination.is_symlink():
+            raise S75CompletionRuntimeError("S7.5 current pointer is not a regular marker")
+        prior = destination.read_bytes() if destination.exists() else None
+        if prior == content:
+            if immutable_relative is not None:
+                _write(root, immutable_relative, content)
+            return next_pin, True
+        if prior is not None:
+            current = _json(prior, "current S7.5 marker")
+            try:
+                previous_terminal = date.fromisoformat(current["summary"]["terminal_session"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise S75CompletionRuntimeError(
+                    "current S7.5 marker has no valid terminal"
+                ) from exc
+            if terminal < previous_terminal:
+                raise S75CompletionRuntimeError("S7.5 current marker cannot move backwards")
+        prior_pin = make_pin(prior) if prior is not None else None
+        if prior_pin != expected_current:
+            raise S75CompletionRuntimeError(
+                "S7.5 current marker changed; retry from the current release"
+            )
+        if immutable_relative is not None:
+            _write(root, immutable_relative, content)
+        _replace_current_marker(root, destination, content)
+        return next_pin, False
+    finally:
+        os.close(directory_fd)
+
+
+def _replace_current_marker(root: Path, destination: Path, content: bytes) -> None:
     temporary_root = root / "tmp" / "s7-5-factor-ready"
     temporary_root.mkdir(parents=True, exist_ok=True)
     fd, raw_path = tempfile.mkstemp(prefix="S7_5_COMPLETE.", suffix=".tmp", dir=temporary_root)
@@ -595,11 +651,6 @@ def _replace_current_marker(root: Path, content: bytes) -> ArtifactPin:
     finally:
         if temporary.exists():
             temporary.unlink()
-    return ArtifactPin(
-        path=S75_CURRENT_MARKER_PATH,
-        sha256=hashlib.sha256(content).hexdigest(),
-        bytes=len(content),
-    )
 
 
 def _read_path(root: Path, relative: str) -> bytes:

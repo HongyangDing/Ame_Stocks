@@ -117,10 +117,8 @@ class MassiveFlatFileDownloader:
 
         target = self._target_path(item)
         partial = self._partial_path(item)
-        if target.exists():
-            raise FlatFileDownloadError(
-                f"Flat File exists without a valid complete manifest: {target}"
-            )
+        if target.exists() or (existing and existing.get("output") and partial.exists()):
+            return self._recover_promotion(manifest_path, existing, target, partial)
 
         remote = self._remote_metadata(item)
         partial_size = partial.stat().st_size if partial.exists() else 0
@@ -169,23 +167,17 @@ class MassiveFlatFileDownloader:
                 )
             header = self._validate_gzip_csv(partial)
             checksum = sha256_file(partial)
+            manifest["output"] = {
+                "bytes": actual_size,
+                "csv_header": header,
+                "path": str(target.relative_to(self.data_root)),
+                "sha256": checksum,
+            }
+            # Persist the exact output pin before moving the file into Bronze.
+            write_json_atomic(manifest_path, manifest)
             target.parent.mkdir(parents=True, exist_ok=True)
             os.replace(partial, target)
-            manifest.update(
-                {
-                    "completed_at": now_utc(),
-                    "output": {
-                        "bytes": actual_size,
-                        "csv_header": header,
-                        "path": str(target.relative_to(self.data_root)),
-                        "sha256": checksum,
-                    },
-                    "partial_bytes": 0,
-                    "status": "complete",
-                    "updated_at": now_utc(),
-                }
-            )
-            write_json_atomic(manifest_path, manifest)
+            self._complete_manifest(manifest_path, manifest)
         except Exception as exc:
             quarantined_partial: str | None = None
             if (
@@ -218,6 +210,74 @@ class MassiveFlatFileDownloader:
             compressed_bytes=actual_size,
             sha256=checksum,
         )
+
+    def _recover_promotion(
+        self,
+        manifest_path: Path,
+        manifest: dict[str, Any] | None,
+        target: Path,
+        partial: Path,
+    ) -> FlatFileDownloadResult:
+        if (
+            not manifest
+            or manifest["status"] not in {"in_progress", "failed"}
+            or (target.exists() and partial.exists())
+        ):
+            raise FlatFileDownloadError(
+                f"Flat File exists without a recoverable manifest: {target}"
+            )
+        payload = target if target.exists() else partial
+        remote = manifest.get("remote")
+        if (
+            not isinstance(remote, dict)
+            or not payload.is_file()
+            or payload.is_symlink()
+            or payload.stat().st_size != remote.get("content_length")
+        ):
+            raise FlatFileDownloadError("Flat File promotion size or source metadata differs")
+        checksum = sha256_file(payload)
+        path = str(target.relative_to(self.data_root))
+        output = manifest.get("output")
+        if output is None and payload == target:
+            # Older interrupted runs recorded the remote size before promoting validated gzip.
+            output = {
+                "bytes": payload.stat().st_size,
+                "csv_header": self._validate_gzip_csv(payload),
+                "path": path,
+                "sha256": checksum,
+            }
+        if (
+            not isinstance(output, dict)
+            or output.get("path") != path
+            or output.get("sha256") != checksum
+            or output.get("bytes") != remote["content_length"]
+        ):
+            raise FlatFileDownloadError("Flat File promotion differs from its saved output pin")
+        if payload == partial:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(partial, target)
+        manifest["output"] = output
+        self._complete_manifest(manifest_path, manifest)
+        return FlatFileDownloadResult(
+            "resumed",
+            manifest_path,
+            target,
+            output["bytes"],
+            checksum,
+        )
+
+    @staticmethod
+    def _complete_manifest(path: Path, manifest: dict[str, Any]) -> None:
+        completed_at = now_utc()
+        manifest.pop("failure", None)
+        manifest.pop("quarantined_partial", None)
+        manifest.update(
+            completed_at=completed_at,
+            partial_bytes=0,
+            status="complete",
+            updated_at=completed_at,
+        )
+        write_json_atomic(path, manifest)
 
     def _download_remaining(
         self,

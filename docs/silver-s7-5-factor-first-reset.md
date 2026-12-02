@@ -83,14 +83,17 @@ alias resolution version、asset/issuer master version 等会把行接入可交�
 ame-silver-identity-incremental run-delta --data-root <data-root>
 ```
 
-命令从当前 S7.5 marker 精确取得 BASE/DELTA parent，按交易日历选择下一 session，读取该日已完成的
-S4 receipt，依次 prepare、stage，并在目标分区通过上述六个硬门后写：
+命令从当前 S7.5 marker 选择下一交易日。已有 S4 receipt 就复用，否则从已完成的 Bronze
+active/inactive 两份资产清单接续 S4；不会主动下载。中断后使用已写入的 S4 run spec 继续。
+需要跨过旧日历末日时，只允许保留旧交易日及开盘时刻、向后追加覆盖的日历。
+目标分区通过六个硬门且当前指针未被另一任务推进时，写入：
 
 ```text
 manifests/silver/incremental/s7_5/S7_5_COMPLETE.json
 ```
 
-该文件是很小的 current pointer；每次完成的不可变 marker 保存在
+该文件是很小的 current pointer，不允许回退。同一日期的 FIGI 补全也要核对启动时的指针，
+避免丢掉其他任务的更新。每次完成的不可变 marker 保存在
 `factor-ready/completions/session_date=.../marker_id=.../manifest.json`。daily checkpoint 使用确定性 gzip，
 因此不会再为每个交易日重复写一个百兆级 JSON。五个 identity registry 的完整历史控制链只在正式输入
 绑定阶段共享缓存重放一次，不再在 materializer、stage 和 seal 验证中重复展开。

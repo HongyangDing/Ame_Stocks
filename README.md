@@ -142,7 +142,8 @@ in [docs/silver-s6-ticker-overview-schema-review.md](docs/silver-s6-ticker-overv
 S7 and S7.5 are the identity bedrock for every later Silver and factor stage. The current operational
 boundary and the deliberately reduced set of factor-relevant hard gates are documented in
 [docs/silver-s7-5-factor-first-reset.md](docs/silver-s7-5-factor-first-reset.md). Normal daily identity
-updates use the single `ame-silver-identity-incremental run-delta` entry point; they append one session,
+updates use the single `ame-silver-identity-incremental run-delta` entry point. It reuses or builds the
+next S4 session from completed Bronze assets, and advances S7.5 by one session. It will
 preserve unresolved membership, automatically carry the verified external-FIGI overlay, and never
 silently rewrite historical partitions. Missing source FIGIs can be refreshed independently with
 `ame-silver-identity-incremental backfill-missing-figi --data-root <data-root>`; accepted rows require
@@ -164,7 +165,8 @@ independently, and exposes only exact-identity USD cash events as S15 total-retu
 S11 uses the single `ame-silver-day-bars build` entry point documented in
 [docs/silver-s11-day-bars.md](docs/silver-s11-day-bars.md). The v2 builder uses same-session S7.5
 memberships and scoped external FIGI evidence, fixes availability at publication, and reads data
-only for new or affected sessions during an update. It publishes under a separate v2 pointer.
+only for new or affected sessions during an update. It publishes under a separate v2 pointer and
+reports the raw and identity-ready dates separately.
 Both versions can be read or verified by release ID. Strategy eligibility also applies security,
 liquidity, and entitlement rules.
 For S4, the approved schemas are loaded by

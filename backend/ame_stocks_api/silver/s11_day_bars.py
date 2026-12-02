@@ -179,6 +179,13 @@ class S11DayBarBuildResult:
     partitions: tuple[S11DayPartition, ...]
     summary: Mapping[str, object]
     reused: bool
+    identity_ready_from: date | None = None
+    identity_ready_through: date | None = None
+    state: str = "legacy_coverage_unverified"
+
+    @property
+    def raw_through(self) -> date:
+        return self.partitions[-1].session_date
 
 
 def load_flat_day_source_inventory(

@@ -36,6 +36,7 @@ from ame_stocks_api.silver.asset_incremental_contract import (
     S4ReferenceBinding,
 )
 from ame_stocks_api.silver.calendar_artifact import (
+    XNYSCalendarArtifactError,
     build_xnys_calendar_artifact,
     write_xnys_calendar_artifact,
 )
@@ -737,8 +738,7 @@ def test_trusted_base_frontier_rejects_partition_gap_and_forged_adapter(
         incremental._require_base_compatibility(
             tmp_path / "forged",
             replace(derived, terminal_partition_set_digest="f" * 64),
-            calendar_artifact_id=fixture.calendar.calendar_artifact_id,
-            calendar_artifact_sha256=str(fixture.calendar_stored["sha256"]),
+            calendar=fixture.calendar,
             reference_binding=fixture.reference,
         )
 
@@ -1071,6 +1071,48 @@ def test_next_session_does_not_read_parent_parquet_content(
     )
     second = run_s4_asset_session_incremental(tmp_path, second_spec)
     assert second.receipt.session_date == second_session
+
+
+def test_append_across_year_end_requires_preserving_the_exact_calendar_prefix(
+    tmp_path: Path,
+) -> None:
+    first_day = date(2026, 12, 31)
+    next_day = date(2027, 1, 4)
+    calendar, stored, base, reference = _controls(
+        tmp_path, parent_session=date(2026, 12, 30), end_session=first_day
+    )
+    _write_pair(tmp_path, session=first_day, completed_at=datetime(2026, 12, 30, 22, tzinfo=UTC))
+    first_spec, *_ = _prepare(
+        tmp_path,
+        session=first_day,
+        parent=base,
+        calendar=calendar,
+        calendar_stored=stored,
+        reference=reference,
+    )
+    first = run_s4_asset_session_incremental(tmp_path, first_spec)
+    parent = parent_frontier_from_session_receipt(first.receipt, first.receipt_artifact)
+    _write_pair(tmp_path, session=next_day, completed_at=datetime(2026, 12, 31, 22, tzinfo=UTC))
+
+    def plan(start: date):
+        extension = build_xnys_calendar_artifact(start, next_day)
+        spec, *_ = _prepare(
+            tmp_path,
+            session=next_day,
+            parent=parent,
+            calendar=extension,
+            calendar_stored=write_xnys_calendar_artifact(tmp_path, extension),
+            reference=reference,
+        )
+        return spec
+
+    with pytest.raises(XNYSCalendarArtifactError, match="preserve the parent prefix"):
+        run_s4_asset_session_incremental(tmp_path, plan(first_day))
+    second = run_s4_asset_session_incremental(tmp_path, plan(calendar.start_session))
+    assert second.receipt.session_date == next_day
+    replay = load_completed_s4_asset_session_run(tmp_path, first_day)
+    assert replay.receipt_artifact == first.receipt_artifact
+    assert replay.run_spec_artifact == first.run_spec_artifact
 
 
 def test_next_session_rejects_rehashed_parent_receipt_inconsistent_with_its_run_spec(

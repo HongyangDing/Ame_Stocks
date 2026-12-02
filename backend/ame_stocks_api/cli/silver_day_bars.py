@@ -75,6 +75,15 @@ def main(argv: list[str] | None = None) -> int:
                 "first_partition": partitions[0].release_dict(),
                 "input_set_id": result.input_set_id,
                 "last_partition": partitions[-1].release_dict(),
+                "raw_through": result.raw_through.isoformat(),
+                "identity_ready_from": (
+                    result.identity_ready_from.isoformat() if result.identity_ready_from else None
+                ),
+                "identity_ready_through": (
+                    result.identity_ready_through.isoformat()
+                    if result.identity_ready_through
+                    else None
+                ),
                 "marker_artifact": result.marker_artifact.to_dict()
                 if result.marker_artifact
                 else None,
@@ -83,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
                 "release_id": result.release_id,
                 "reused": result.reused,
                 "reused_partition_count": sum(item.reused for item in partitions),
-                "state": "factor_ready_for_s12",
+                "state": result.state,
                 "summary": result.summary,
             },
             indent=2,

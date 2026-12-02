@@ -71,6 +71,8 @@ from ame_stocks_api.silver.assets import (
 from ame_stocks_api.silver.calendar_artifact import (
     XNYSCalendarArtifact,
     load_xnys_calendar_artifact,
+    require_xnys_calendar_extension,
+    xnys_calendar_artifact_path,
 )
 from ame_stocks_api.silver.contracts import ArtifactRef, arrow_schema_digest
 from ame_stocks_api.silver.exchange_contract import EXCHANGE_DIM_CONTRACT
@@ -444,6 +446,28 @@ def load_completed_s4_asset_session_run(
     )
 
 
+def load_s4_asset_session_run_spec(data_root: Path, session_date: date) -> S4SessionRunSpec | None:
+    """Read the immutable plan left by an interrupted append, if one exists."""
+
+    relative = _run_spec_relative_path(session_date)
+    if not safe_relative_path(data_root, relative).exists():
+        return None
+    return _load_run_spec_from_pin(data_root, _pin_existing(data_root, relative))
+
+
+def load_s4_session_receipt_plan(
+    data_root: Path, receipt_pin: ArtifactPin
+) -> tuple[S4SessionRunReceipt, S4SessionRunSpec]:
+    """Load the authenticated S4 append frontier without reading its partition data."""
+
+    receipt, actual = _load_receipt(data_root, receipt_pin.path)
+    if actual != receipt_pin or actual.path != _receipt_relative_path(receipt.session_date):
+        raise S4AssetIncrementalError("S4 frontier receipt differs from its pin")
+    spec = _load_run_spec_from_pin(data_root, receipt.run_spec_artifact)
+    _validate_receipt_against_spec(receipt, spec, receipt.run_spec_artifact)
+    return receipt, spec
+
+
 def load_current_s4_reference_binding(data_root: Path) -> S4ReferenceBinding:
     """Load the exact, already-published S1/S2 dictionaries used by S4.
 
@@ -503,9 +527,6 @@ def prepare_s4_asset_session_run_spec(
         parent_available_session=_parent_available_session(parent),
         receipt_available_session=receipt_available_session,
     )
-    if isinstance(parent, S4BaseFrontier) and parent.calendar_artifact_id != calendar_artifact_id:
-        raise S4AssetIncrementalError("base frontier calendar differs from the run calendar")
-
     verified_reference = _load_reference_binding_from_exact_releases(
         root,
         reference_binding.dependency_pins,
@@ -519,8 +540,7 @@ def prepare_s4_asset_session_run_spec(
         _require_base_compatibility(
             root,
             parent,
-            calendar_artifact_id=calendar_artifact_id,
-            calendar_artifact_sha256=calendar_artifact_sha256,
+            calendar=calendar,
             reference_binding=reference_binding,
         )
 
@@ -737,13 +757,12 @@ def _validate_run_spec_inputs(
         _require_base_compatibility(
             root,
             parent,
-            calendar_artifact_id=run_spec.calendar_artifact_id,
-            calendar_artifact_sha256=run_spec.calendar_artifact.sha256,
+            calendar=calendar,
             reference_binding=run_spec.reference_binding,
         )
     else:
         parent_spec = _load_run_spec_from_pin(root, parent.run_spec_artifact)
-        _require_clean_compatibility(parent_spec, run_spec)
+        _require_clean_compatibility(root, parent_spec, run_spec, calendar)
     verified_reference = _load_reference_binding_from_exact_releases(
         root,
         run_spec.reference_binding.dependency_pins,
@@ -802,15 +821,25 @@ def _require_base_compatibility(
     root: Path,
     base: S4BaseFrontier,
     *,
-    calendar_artifact_id: str,
-    calendar_artifact_sha256: str,
+    calendar: XNYSCalendarArtifact,
     reference_binding: S4ReferenceBinding,
 ) -> None:
+    base_calendar_sha = calendar.sha256
+    if calendar.calendar_artifact_id != base.calendar_artifact_id:
+        # The original base frontier pins the content ID but predates exact calendar file pins.
+        base_path = safe_relative_path(root, xnys_calendar_artifact_path(base.calendar_artifact_id))
+        base_calendar_sha = sha256_file(base_path)
+        base_calendar = load_xnys_calendar_artifact(
+            root,
+            calendar_artifact_id=base.calendar_artifact_id,
+            expected_sha256=base_calendar_sha,
+        )
+        require_xnys_calendar_extension(base_calendar, calendar)
     derived = derive_s4_base_frontier(
         root,
         release_set_artifact=base.base_release_set_artifact,
-        calendar_artifact_id=calendar_artifact_id,
-        calendar_artifact_sha256=calendar_artifact_sha256,
+        calendar_artifact_id=base.calendar_artifact_id,
+        calendar_artifact_sha256=base_calendar_sha,
         reference_binding=reference_binding,
     )
     if derived != base:
@@ -820,13 +849,13 @@ def _require_base_compatibility(
 
 
 def _require_clean_compatibility(
+    root: Path,
     parent: S4SessionRunSpec,
     child: S4SessionRunSpec,
+    calendar: XNYSCalendarArtifact,
 ) -> None:
     if (
-        parent.calendar_artifact_id != child.calendar_artifact_id
-        or parent.calendar_artifact != child.calendar_artifact
-        or parent.reference_binding.binding_id != child.reference_binding.binding_id
+        parent.reference_binding.binding_id != child.reference_binding.binding_id
         or parent.transform_semantics_digest != child.transform_semantics_digest
         or dict(parent.contract_ids_by_table) != dict(child.contract_ids_by_table)
         or dict(parent.schema_digests_by_table) != dict(child.schema_digests_by_table)
@@ -835,6 +864,14 @@ def _require_clean_compatibility(
         raise S4AssetIncrementalError(
             "clean append compatibility changed; a new base or reviewed correction is required"
         )
+    if parent.calendar_artifact != child.calendar_artifact:
+        _verify_pin(root, parent.calendar_artifact)
+        prior = load_xnys_calendar_artifact(
+            root,
+            calendar_artifact_id=parent.calendar_artifact_id,
+            expected_sha256=parent.calendar_artifact.sha256,
+        )
+        require_xnys_calendar_extension(prior, calendar)
 
 
 def _load_parent_frontier(

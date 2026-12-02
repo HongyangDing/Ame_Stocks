@@ -303,6 +303,19 @@ def load_xnys_calendar_artifact(
     )
 
 
+def require_xnys_calendar_extension(
+    parent: XNYSCalendarArtifact, child: XNYSCalendarArtifact
+) -> None:
+    """Allow later coverage without rewriting any previously pinned session or open."""
+
+    if (
+        child.start_session != parent.start_session
+        or child.end_session < parent.end_session
+        or child.sessions[: len(parent.sessions)] != parent.sessions
+    ):
+        raise XNYSCalendarArtifactError("child XNYS calendar must preserve the parent prefix")
+
+
 def _decode_and_validate_document(content: bytes) -> dict[str, Any]:
     try:
         document = json.loads(content)

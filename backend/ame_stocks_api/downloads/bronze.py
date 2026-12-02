@@ -70,11 +70,31 @@ class BronzeDownloader:
         manifest = existing or self._new_manifest(provider, request)
         self._validate_manifest_identity(manifest, request)
         self._validate_manifest_provider(manifest, provider)
-        artifacts = {int(item["sequence"]): item for item in manifest.get("artifacts", [])}
+        artifacts = manifest["artifacts"]
+        if [item["sequence"] for item in artifacts] != list(range(len(artifacts))):
+            raise BronzeStorageError("Bronze page sequences are not contiguous")
         checkpoint = self._checkpoint_from_manifest(manifest)
-        expected_sequence = checkpoint.next_sequence if checkpoint else 0
-        if checkpoint and sorted(artifacts) != list(range(expected_sequence)):
+        if checkpoint and checkpoint.next_sequence != len(artifacts):
             raise BronzeStorageError("manifest artifacts do not match resume checkpoint")
+        pending = manifest.pop("pending_artifact", None)
+        if pending is not None:
+            path = self._page_path(provider, request, len(artifacts))
+            if (
+                pending.get("sequence") != len(artifacts)
+                or pending.get("path") != str(path.relative_to(self.data_root))
+                or (artifacts and checkpoint is None)
+            ):
+                raise BronzeStorageError("pending Bronze page does not match the checkpoint")
+            if path.exists():
+                self._verify_stored_page(pending)
+                self._commit_page(manifest, pending)
+                checkpoint = self._checkpoint_from_manifest(manifest)
+        if artifacts and checkpoint is None:
+            if artifacts[-1].get("is_last") is not True:
+                raise BronzeStorageError("Bronze pages lack a continuation or a final page")
+            self._validate_complete_manifest(manifest, request)
+            self._complete(manifest_path, manifest)
+            return self._result("resumed", manifest_path, manifest)
 
         manifest["status"] = "in_progress"
         manifest.pop("failure", None)
@@ -84,41 +104,18 @@ class BronzeDownloader:
         try:
             async for batch in provider.fetch(request, checkpoint=checkpoint):
                 self._validate_batch(batch, provider, request)
-                if batch.sequence != expected_sequence:
+                if batch.sequence != len(artifacts):
                     raise BronzeStorageError(
-                        f"expected page sequence {expected_sequence}, received {batch.sequence}"
+                        f"expected page sequence {len(artifacts)}, received {batch.sequence}"
                     )
-                artifact = self._persist_batch(provider, request, batch)
-                previous = artifacts.get(batch.sequence)
-                if previous and previous != artifact:
-                    raise BronzeStorageError(
-                        f"immutable page conflict for sequence {batch.sequence}"
-                    )
-                artifacts[batch.sequence] = artifact
-                manifest["artifacts"] = [artifacts[key] for key in sorted(artifacts)]
-                manifest["checkpoint"] = (
-                    None
-                    if batch.is_last
-                    else {
-                        "continuation": batch.next_cursor,
-                        "next_sequence": batch.sequence + 1,
-                    }
-                )
-                manifest["updated_at"] = self._now()
+                artifact = self._persist_batch(provider, request, batch, manifest_path, manifest)
+                self._commit_page(manifest, artifact)
+                if batch.is_last:
+                    self._complete(manifest_path, manifest)
+                    break
                 self._write_manifest(manifest_path, manifest)
-                expected_sequence += 1
-
-            if not artifacts:
-                raise BronzeStorageError("provider completed without yielding a response page")
-            if manifest.get("checkpoint") is not None:
+            if manifest["status"] != "complete":
                 raise BronzeStorageError("provider stopped before the final page")
-            if sorted(artifacts) != list(range(len(artifacts))):
-                raise BronzeStorageError("Bronze page sequences are not contiguous")
-
-            manifest["status"] = "complete"
-            manifest["completed_at"] = self._now()
-            manifest["updated_at"] = manifest["completed_at"]
-            self._write_manifest(manifest_path, manifest)
         except Exception as exc:
             manifest["status"] = "failed"
             manifest["failure"] = {
@@ -140,25 +137,14 @@ class BronzeDownloader:
         provider: DataProvider,
         request: ProviderRequest,
         batch: ProviderBatch,
+        manifest_path: Path,
+        manifest: dict[str, Any],
     ) -> dict[str, Any]:
         target = self._page_path(provider, request, batch.sequence)
         compressed = gzip.compress(batch.payload, compresslevel=9, mtime=0)
         stored_sha256 = hashlib.sha256(compressed).hexdigest()
 
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.exists():
-            current_sha256 = hashlib.sha256(target.read_bytes()).hexdigest()
-            if current_sha256 != stored_sha256:
-                raise BronzeStorageError(f"refusing to overwrite immutable Bronze page: {target}")
-        else:
-            free_bytes = shutil.disk_usage(target.parent).free
-            if free_bytes - len(compressed) < self.minimum_free_bytes:
-                raise BronzeStorageError(
-                    "download would reduce free disk space below the configured safety floor"
-                )
-            self._atomic_write(target, compressed)
-
-        return {
+        artifact = {
             "compressed_bytes": len(compressed),
             "content_type": batch.content_type,
             "is_last": batch.is_last,
@@ -170,6 +156,42 @@ class BronzeDownloader:
             "sequence": batch.sequence,
             "stored_sha256": stored_sha256,
         }
+        target.parent.mkdir(parents=True, exist_ok=True)
+        exists = target.exists()
+        if exists:
+            if hashlib.sha256(target.read_bytes()).hexdigest() != stored_sha256:
+                raise BronzeStorageError(f"refusing to overwrite immutable Bronze page: {target}")
+        else:
+            free_bytes = shutil.disk_usage(target.parent).free
+            if free_bytes - len(compressed) < self.minimum_free_bytes:
+                raise BronzeStorageError(
+                    "download would reduce free disk space below the configured safety floor"
+                )
+        # Journal the pin in the same manifest before writing the immutable page.
+        manifest["pending_artifact"] = artifact
+        self._write_manifest(manifest_path, manifest)
+        if not exists:
+            self._atomic_write(target, compressed)
+        return artifact
+
+    def _commit_page(self, manifest: dict[str, Any], artifact: dict[str, Any]) -> None:
+        manifest["artifacts"].append(artifact)
+        manifest.pop("pending_artifact", None)
+        manifest["checkpoint"] = (
+            None
+            if artifact["is_last"]
+            else {
+                "continuation": artifact["next_continuation"],
+                "next_sequence": artifact["sequence"] + 1,
+            }
+        )
+        manifest["updated_at"] = self._now()
+
+    def _complete(self, path: Path, manifest: dict[str, Any]) -> None:
+        completed_at = self._now()
+        manifest.pop("failure", None)
+        manifest.update(status="complete", completed_at=completed_at, updated_at=completed_at)
+        self._write_manifest(path, manifest)
 
     def _new_manifest(
         self,
@@ -207,12 +229,18 @@ class BronzeDownloader:
         if sequences != list(range(len(artifacts))):
             raise BronzeStorageError("complete manifest page sequences are not contiguous")
         for artifact in artifacts:
-            path = self._safe_artifact_path(str(artifact["path"]))
-            if not path.is_file():
-                raise BronzeStorageError(f"Bronze artifact is missing: {path}")
-            actual = hashlib.sha256(path.read_bytes()).hexdigest()
-            if actual != artifact["stored_sha256"]:
-                raise BronzeStorageError(f"Bronze artifact checksum failed: {path}")
+            self._verify_stored_page(artifact)
+
+    def _verify_stored_page(self, artifact: dict[str, Any]) -> None:
+        path = self._safe_artifact_path(str(artifact["path"]))
+        if not path.is_file():
+            raise BronzeStorageError(f"Bronze artifact is missing: {path}")
+        content = path.read_bytes()
+        if (
+            len(content) != artifact["compressed_bytes"]
+            or hashlib.sha256(content).hexdigest() != artifact["stored_sha256"]
+        ):
+            raise BronzeStorageError(f"Bronze artifact checksum failed: {path}")
 
     @staticmethod
     def _validate_manifest_provider(

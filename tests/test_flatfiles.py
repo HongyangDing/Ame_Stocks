@@ -20,6 +20,7 @@ from ame_stocks_api.flatfiles import (
     build_flat_file_plan,
     convert_flat_file,
 )
+from ame_stocks_api.flatfiles import massive as flat_runtime
 from ame_stocks_api.transforms import materialize_universe
 from ame_stocks_core import ProviderBatch, ProviderDataset, ProviderRequest
 
@@ -248,6 +249,63 @@ def test_flat_file_download_is_checksummed_idempotent_and_resumable(tmp_path: Pa
     manifest_text = resumed.manifest_path.read_text()
     assert "fixture-secret" not in manifest_text
     assert resumed.file_path.read_bytes() == content
+
+
+@pytest.mark.parametrize("cut", ["validated_partial", "renamed", "legacy_renamed"])
+def test_flat_file_rename_recovery_uses_verified_local_bytes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cut: str,
+) -> None:
+    class Interrupted(BaseException):
+        pass
+
+    content = _gzip_csv(
+        [
+            {
+                "ticker": "AAA",
+                "volume": 1,
+                "open": 1,
+                "close": 1,
+                "high": 1,
+                "low": 1,
+                "window_start": 1,
+                "transactions": 1,
+            }
+        ]
+    )
+    item = FlatFileObject(FlatFileDataset.DAY_AGGREGATES, date(2026, 6, 30))
+    client = FakeS3Client(content)
+    downloader = MassiveFlatFileDownloader(
+        tmp_path,
+        "test",
+        "test",
+        client=client,
+        minimum_free_bytes=0,
+    )
+    write = flat_runtime.write_json_atomic
+
+    def crash(path, manifest):
+        if cut != "validated_partial" and manifest["status"] == "complete":
+            raise Interrupted
+        write(path, manifest)
+        if cut == "validated_partial" and manifest.get("output"):
+            raise Interrupted
+
+    with monkeypatch.context() as context:
+        context.setattr(flat_runtime, "write_json_atomic", crash)
+        with pytest.raises(Interrupted):
+            downloader.download(item)
+    manifest_path = downloader._manifest_path(item)
+    if cut == "legacy_renamed":
+        doc = json.loads(manifest_path.read_bytes())
+        del doc["output"]
+        write(manifest_path, doc)
+    result = downloader.download(item)
+    assert result.status == "resumed"
+    assert result.file_path.read_bytes() == content
+    assert len(client.ranges) == client.head_calls == 1
+    assert json.loads(manifest_path.read_bytes())["status"] == "complete"
 
 
 def test_flat_file_conversion_preserves_rows_and_new_york_session(tmp_path: Path) -> None:

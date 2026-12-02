@@ -114,6 +114,57 @@ def test_interrupted_download_resumes_from_committed_continuation(tmp_path: Path
     assert [artifact["sequence"] for artifact in manifest["artifacts"]] == [0, 1, 2]
 
 
+def test_legacy_final_page_is_sealed_without_fetching_again(tmp_path: Path) -> None:
+    downloader = BronzeDownloader(tmp_path, minimum_free_bytes=0)
+    request = _request()
+    first = asyncio.run(downloader.download(ScriptedProvider([_payload(1)]), request))
+    manifest = json.loads(first.manifest_path.read_bytes())
+    del manifest["completed_at"]
+    manifest["status"] = "in_progress"
+    first.manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    changed = ScriptedProvider([_payload(2)])
+    result = asyncio.run(downloader.download(changed, request))
+    assert result.status == "resumed"
+    assert changed.calls == 0
+    saved = json.loads(first.manifest_path.read_bytes())
+    assert saved["status"] == "complete"
+    assert saved["artifacts"] == manifest["artifacts"]
+
+
+@pytest.mark.parametrize("last", [False, True])
+def test_page_saved_before_checkpoint_write_is_recovered(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    last: bool,
+) -> None:
+    class Interrupted(BaseException):
+        pass
+
+    downloader = BronzeDownloader(tmp_path, minimum_free_bytes=0)
+    request = _request()
+    payloads = [_payload(1)] if last else [_payload(1), _payload(2)]
+    original = downloader._atomic_write
+
+    def stop_after_page(path, content):
+        original(path, content)
+        raise Interrupted
+
+    with monkeypatch.context() as context:
+        context.setattr(downloader, "_atomic_write", stop_after_page)
+        with pytest.raises(Interrupted):
+            asyncio.run(downloader.download(ScriptedProvider(payloads), request))
+    changed = ScriptedProvider([_payload(999), _payload(2)])
+    result = asyncio.run(downloader.download(changed, request))
+    assert result.page_count == len(payloads)
+    assert changed.calls == (0 if last else 1)
+    if not last:
+        assert changed.checkpoints[0].next_sequence == 1
+    complete = json.loads(result.manifest_path.read_bytes())
+    assert "pending_artifact" not in complete
+    first = tmp_path / complete["artifacts"][0]["path"]
+    assert gzip.decompress(first.read_bytes()) == _payload(1)
+
+
 def test_nested_ticker_event_records_are_counted() -> None:
     payload = json.dumps(
         {"results": {"events": [{"type": "ticker_change"}, {"type": "ticker_change"}]}}

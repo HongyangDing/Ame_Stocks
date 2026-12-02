@@ -18,6 +18,26 @@ TARGET = date(2026, 7, 10)
 AVAILABLE = date(2026, 8, 17)
 
 
+def test_current_marker_rejects_stale_advances_and_same_day_lost_updates(tmp_path: Path) -> None:
+    def marker(day: date, version: int) -> bytes:
+        return runtime._canonical({"summary": {"terminal_session": day.isoformat()}, "v": version})
+
+    advance = runtime._advance_current_marker
+    next_day = date(2026, 7, 13)
+    original, _ = advance(tmp_path, marker(TARGET, 1), TARGET, expected_current=None)
+    updated, _ = advance(tmp_path, marker(TARGET, 2), TARGET, expected_current=original)
+    with pytest.raises(runtime.S75CompletionRuntimeError, match="current marker changed"):
+        advance(tmp_path, marker(next_day, 1), next_day, expected_current=original)
+    later, _ = advance(tmp_path, marker(next_day, 1), next_day, expected_current=updated)
+    with pytest.raises(runtime.S75CompletionRuntimeError, match="cannot move backwards"):
+        advance(tmp_path, marker(TARGET, 3), TARGET, expected_current=later)
+    assert advance(tmp_path, marker(next_day, 1), next_day, expected_current=updated) == (
+        later,
+        True,
+    )
+    assert (tmp_path / later.path).read_bytes() == marker(next_day, 1)
+
+
 def _write(root: Path, relative: str, content: bytes) -> ArtifactPin:
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)

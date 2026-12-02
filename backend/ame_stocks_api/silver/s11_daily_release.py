@@ -117,6 +117,10 @@ class _Release:
     marker: ArtifactPin | None = None
 
     @property
+    def identity_bounds(self) -> tuple[date | None, date | None]:
+        return _identity_bounds(self.days)
+
+    @property
     def input_set_id(self) -> str:
         return stable_digest(
             {
@@ -128,6 +132,7 @@ class _Release:
         )
 
     def result(self, *, reused: bool) -> S11DayBarBuildResult:
+        first, last = self.identity_bounds
         return S11DayBarBuildResult(
             self.input_set_id,
             self.release_id,
@@ -137,6 +142,9 @@ class _Release:
             tuple(day.partition for day in self.days),
             _summary(self.days),
             reused,
+            identity_ready_from=first,
+            identity_ready_through=last,
+            state=_readiness(self.days, first, last),
         )
 
 
@@ -192,6 +200,41 @@ def _summary(days: tuple[_Day, ...]) -> dict[str, object]:
     )
 
 
+def _identity_bounds(days: tuple[_Day, ...]) -> tuple[date | None, date | None]:
+    """Use the stored day bindings, including in releases written before readiness fields."""
+
+    ready: list[date] = []
+    for day in days:
+        session = day.partition.session_date
+        digest = day.partition.identity_slice_digest
+        if digest not in (
+            DailyIdentityBinding(session, None, "before_s7_5_coverage").digest,
+            DailyIdentityBinding(session, None, "after_s7_5_cutoff").digest,
+        ):
+            ready.append(session)
+    if not ready:
+        return None, None
+    if tuple(ready) != market_session_dates(ready[0], ready[-1]):
+        raise S11DayBarError("S11 identity-ready coverage has an interior session gap")
+    return ready[0], ready[-1]
+
+
+def _readiness(days: tuple[_Day, ...], first: date | None, last: date | None) -> str:
+    if first == days[0].partition.session_date and last == days[-1].partition.session_date:
+        return "factor_ready_for_s12"
+    return "identity_pending"
+
+
+def _coverage_document(
+    days: tuple[_Day, ...], first: date | None, last: date | None
+) -> dict[str, object]:
+    return {
+        "raw_through": days[-1].partition.session_date.isoformat(),
+        "identity_ready_from": first.isoformat() if first else None,
+        "identity_ready_through": last.isoformat() if last else None,
+    }
+
+
 def _available_session(
     published_at: datetime, identity_available: date, days: tuple[_Day, ...]
 ) -> date:
@@ -228,6 +271,16 @@ def _read_v2(root: Path, pin: ArtifactPin, marker: ArtifactPin | None = None) ->
     if document["qa_summary"] != summary:
         raise S11DayBarError("S11 daily release QA summary differs")
     legacy._require_no_failed_checks(summary)
+    if "coverage" in document:
+        first, last = _identity_bounds(days)
+        if document["coverage"] != _coverage_document(days, first, last):
+            raise S11DayBarError("S11 daily release identity coverage differs")
+        if marker:
+            current = legacy._read_exact_json(root, marker, label="S11 completion marker")
+            if current.get("coverage") != document["coverage"] or current.get(
+                "state"
+            ) != _readiness(days, first, last):
+                raise S11DayBarError("S11 marker identity coverage differs from the release")
     return _Release(
         release_id,
         pin,
@@ -244,7 +297,10 @@ def _current_pin(root: Path, path: str) -> tuple[ArtifactPin, ArtifactPin] | Non
         return None
     marker = legacy._pin_file(root, path, label="S11 completion marker")
     doc = legacy._read_exact_json(root, marker, label="S11 completion marker")
-    if doc["state"] != "factor_ready_for_s12" or doc["s12_started"] is not False:
+    if (
+        doc["state"] not in ("factor_ready_for_s12", "identity_pending")
+        or doc["s12_started"] is not False
+    ):
         raise S11DayBarError("unexpected S11 completion marker state")
     pin = legacy._artifact(doc["release_artifact"])
     release_id = legacy._sha256(doc["release_id"], "S11 current release ID")
@@ -506,6 +562,8 @@ def _publish(
         raise S11DayBarError("S11 publication timestamp must be timezone-aware")
     timestamp = timestamp.astimezone(UTC)
     available = _available_session(timestamp, identity_available, days)
+    first, last = _identity_bounds(days)
+    coverage = _coverage_document(days, first, last)
     document = {
         "rule_version": _RULE,
         "contract": _CONTRACT,
@@ -514,6 +572,7 @@ def _publish(
         "identity_available": identity_available.isoformat(),
         "published_at_utc": timestamp.isoformat(),
         "release_available_session": available.isoformat(),
+        "coverage": coverage,
         "qa_summary": summary,
     }
     release_id = stable_digest(document)
@@ -531,7 +590,8 @@ def _publish(
         {
             "release_id": release_id,
             "release_artifact": pin.to_dict(),
-            "state": "factor_ready_for_s12",
+            "state": _readiness(days, first, last),
+            "coverage": coverage,
             "s12_started": False,
         },
     )
@@ -559,12 +619,20 @@ class S11DayBarReader:
     release_artifact: ArtifactPin
     schema: pa.Schema
     _partitions: dict[date, tuple[ArtifactPin, int]]
+    identity_ready_from: date | None = None
+    identity_ready_through: date | None = None
 
     @property
     def sessions(self) -> tuple[date, ...]:
         return tuple(self._partitions)
 
-    def read(self, session: date) -> pa.Table:
+    def read(self, session: date, *, require_identity: bool = False) -> pa.Table:
+        if require_identity and (
+            self.identity_ready_from is None
+            or self.identity_ready_through is None
+            or not self.identity_ready_from <= session <= self.identity_ready_through
+        ):
+            raise S11DayBarError(f"S11 identity is not ready for {session}")
         try:
             pin, rows = self._partitions[session]
         except KeyError as exc:
@@ -595,7 +663,7 @@ def open_s11_day_bars(
             day.partition.session_date: (day.partition.artifact, day.partition.row_count)
             for day in selected.days
         }
-        return S11DayBarReader(root, pin, _SCHEMA, partitions)
+        return S11DayBarReader(root, pin, _SCHEMA, partitions, *selected.identity_bounds)
     else:
         if as_of_session is not None:
             raise S11DayBarError("legacy S11 has no publication-time guarantee")
@@ -628,13 +696,14 @@ def read_s11_day_partition(
     release_id: str | None = None,
     release_artifact: ArtifactPin | None = None,
     as_of_session: date | None = None,
+    require_identity: bool = False,
 ) -> pa.Table:
     return open_s11_day_bars(
         data_root,
         release_id=release_id,
         release_artifact=release_artifact,
         as_of_session=as_of_session,
-    ).read(session)
+    ).read(session, require_identity=require_identity)
 
 
 def verify_s11_day_bars(

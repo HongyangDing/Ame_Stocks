@@ -18,9 +18,15 @@ ame-silver-day-bars verify --data-root <data-root> --release-id <id> --session Y
 v2 的发布指针位于 `manifests/silver/s11/provider_day_flat_v2/S11_DAY_BARS_COMPLETE.json`。
 每次发布有一份不可变 manifest，指向 `silver/schema=v2/market/provider_day_flat` 下按交易日分区的
 Parquet。研究读取使用 `s11_daily_release.open_s11_day_bars` 打开一次 manifest，再用
-`read(session)` 读取所选日期。可传 `release_id` 或固定的 `release_artifact` 选版本。
+`read(session, require_identity=True)` 拒绝超出身份就绪范围的日期；检查原始行情可用
+`read(session)`。可传 `release_id` 或固定的 `release_artifact` 选版本。
 历史 v1 可按原 release ID 读取和验证。
 省略版本时先选已完成的 v2，再选 v1。
+
+`raw_through` 是原始行情末日，`identity_ready_from` 和 `identity_ready_through` 是已绑定
+逐日身份的交易日区间。行情快于 S7.5 时，末尾行情照常保留，状态为 `identity_pending`；
+身份补齐后只重建受影响日期。旧 v2 不改写，根据其已绑定的日分区计算这几个日期。
+日期就绪不代表所有股票都合格，研究仍需逐行检查 `s11_research_bar_eligible`。
 
 ## 按交易日绑定身份
 

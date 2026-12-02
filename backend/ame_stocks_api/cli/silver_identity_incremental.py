@@ -6,14 +6,32 @@ import argparse
 import hashlib
 import json
 import os
+import subprocess
 import sys
 from collections.abc import Sequence
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from ame_stocks_api.artifacts import safe_relative_path
+from ame_stocks_api.downloads.plan import market_session_dates
+from ame_stocks_api.silver.asset_incremental import (
+    load_s4_asset_session_run_spec,
+    load_s4_session_receipt_plan,
+    parent_frontier_from_session_receipt,
+    prepare_s4_asset_session_run_spec,
+    run_s4_asset_session_incremental,
+    verify_s4_incremental_git_checkout,
+)
 from ame_stocks_api.silver.asset_incremental_contract import S4SessionRunReceipt
-from ame_stocks_api.silver.calendar_artifact import load_xnys_calendar_artifact
+from ame_stocks_api.silver.asset_source import canonical_asset_session_manifest_paths
+from ame_stocks_api.silver.availability import first_xnys_open_after
+from ame_stocks_api.silver.calendar_artifact import (
+    XNYSCalendarArtifact,
+    build_xnys_calendar_artifact,
+    load_xnys_calendar_artifact,
+    require_xnys_calendar_extension,
+    write_xnys_calendar_artifact,
+)
 from ame_stocks_api.silver.external_figi_resolution import (
     ExternalFigiBackfillResult,
     capture_external_figi_resolution,
@@ -51,6 +69,7 @@ from ame_stocks_api.silver.incremental_i3_production_inputs import (
 from ame_stocks_api.silver.incremental_s75_completion_runtime import (
     S75_CURRENT_MARKER_PATH,
     S75CompletionConfig,
+    S75CompletionResult,
     prepare_s75_completion,
     stage_s75_completion,
     verify_s75_completion,
@@ -88,7 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_delta_inputs(prepare_delta)
     run_delta = commands.add_parser(
         "run-delta",
-        help="prepare, stage, and mark one factor-ready DELTA in one command",
+        help="append one S4/S7.5 session from the current marker and completed Bronze inputs",
     )
     _add_delta_inputs(run_delta)
     backfill_figi = commands.add_parser(
@@ -141,9 +160,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "state": "prepared",
             }
         elif args.command == "run-delta":
-            prepared = _prepare_delta(root, args)
-            staged = _stage_delta(root, prepared.run_spec_artifact)
             prior = _load_current_s75(root, required=False)
+            prepared = _prepare_delta(root, args, current=prior, prepare_s4=True)
             carried_external = None
             ready_available = prepared.run_spec.run_available_session
             if prior is not None:
@@ -161,6 +179,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     ready_available,
                     prior.config.completion_available_session,
                 )
+            staged = _stage_delta(root, prepared.run_spec_artifact)
             ready_config = S75CompletionConfig(
                 delta_completion_artifact=staged.completion_pin,
                 delta_deep_attestation_artifact=staged.deep_attestation_pin,
@@ -168,7 +187,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 external_figi_resolution_artifact=carried_external,
             )
             _, ready_config_pin = prepare_s75_completion(root, ready_config)
-            ready = stage_s75_completion(root, ready_config_pin)
+            ready = stage_s75_completion(
+                root,
+                ready_config_pin,
+                expected_current=prior.sentinel_artifact if prior is not None else None,
+            )
             payload = {
                 **_stage_payload(args.command, staged),
                 "factor_summary": ready.summary.to_dict(),
@@ -312,6 +335,9 @@ def _stage_delta(root: Path, run_spec_pin: ArtifactPin) -> I3ProductionStageResu
 def _prepare_delta(
     root: Path,
     args: argparse.Namespace,
+    *,
+    current: S75CompletionResult | None = None,
+    prepare_s4: bool = False,
 ) -> PreparedI3ProductionDeltaRunSpec:
     config_pin = _optional_pin_from_args(args, "config")
     direct_prefixes = (
@@ -335,7 +361,9 @@ def _prepare_delta(
                 "prepare-delta accepts either one exact config pin or direct exact inputs"
             )
     elif no_direct_values:
-        config_pin = store_i3_production_delta_config(root, _automatic_delta_config(root))
+        config_pin = store_i3_production_delta_config(
+            root, _automatic_delta_config(root, current=current, prepare_s4=prepare_s4)
+        )
     else:
         if any(item is None for item in (*direct_pins, *direct_scalars)):
             raise I3ProductionCliError(
@@ -363,8 +391,11 @@ def _prepare_delta(
     return prepare_i3_production_delta_run_spec(root, config_pin)
 
 
-def _automatic_delta_config(root: Path) -> I3ProductionDeltaRunConfig:
-    current = _load_current_s75(root, required=True)
+def _automatic_delta_config(
+    root: Path, *, current: S75CompletionResult | None = None, prepare_s4: bool = False
+) -> I3ProductionDeltaRunConfig:
+    if current is None:
+        current = _load_current_s75(root, required=True)
     assert current is not None
     calendar = load_xnys_calendar_artifact(
         root,
@@ -376,11 +407,17 @@ def _automatic_delta_config(root: Path) -> I3ProductionDeltaRunConfig:
         parent_index = sessions.index(current.run_spec.terminal_session)
     except ValueError as exc:
         raise I3ProductionCliError("current terminal session is absent from XNYS calendar") from exc
-    if parent_index + 1 >= len(sessions):
-        raise I3ProductionCliError("calendar has no next session after current S7.5 marker")
-    target = sessions[parent_index + 1]
+    if parent_index + 1 < len(sessions):
+        target = sessions[parent_index + 1]
+    else:
+        terminal = sessions[parent_index]
+        target = market_session_dates(terminal + timedelta(days=1), terminal + timedelta(days=14))[
+            0
+        ]
     receipt_relative = production_i2_receipt_path(target)
     receipt_path = safe_relative_path(root, receipt_relative)
+    if not receipt_path.exists() and prepare_s4:
+        _prepare_next_s4(root, current, calendar, target)
     if not receipt_path.is_file() or receipt_path.is_symlink():
         raise I3ProductionCliError(f"next S4/I2 session is not ready: {target.isoformat()}")
     receipt_content = receipt_path.read_bytes()
@@ -405,6 +442,63 @@ def _automatic_delta_config(root: Path) -> I3ProductionDeltaRunConfig:
         ),
         resource_caps=current.run_spec.resource_caps,
     )
+
+
+def _prepare_next_s4(
+    root: Path, current: S75CompletionResult, calendar: XNYSCalendarArtifact, target: date
+) -> None:
+    resumed = load_s4_asset_session_run_spec(root, target)
+    if resumed is None:
+        for relative in canonical_asset_session_manifest_paths(target):
+            manifest = safe_relative_path(root, relative)
+            if not manifest.is_file() or manifest.is_symlink():
+                raise I3ProductionCliError(
+                    f"next Bronze assets pair is not ready: {target.isoformat()}"
+                )
+            if json.loads(manifest.read_bytes()).get("status") != "complete":
+                raise I3ProductionCliError(
+                    f"next Bronze assets pair is not complete: {target.isoformat()}"
+                )
+
+    (prior_pin,) = current.run_spec.i2_receipts
+    receipt, prior_spec = load_s4_session_receipt_plan(root, prior_pin.artifact)
+    if (
+        receipt.receipt_id != prior_pin.receipt_id
+        or receipt.session_date != current.run_spec.terminal_session
+    ):
+        raise I3ProductionCliError("current S7.5 marker does not bind the completed S4 frontier")
+    frontier = parent_frontier_from_session_receipt(receipt, prior_pin.artifact)
+    if resumed is not None:
+        if resumed.parent_frontier != frontier:
+            raise I3ProductionCliError("interrupted S4 session belongs to a different frontier")
+        run_s4_asset_session_incremental(root, resumed)
+        return
+
+    repo_root = Path(__file__).resolve().parents[3]
+    writer = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repo_root, text=True, timeout=10
+    ).strip()
+    verify_s4_incremental_git_checkout(repo_root, writer)
+    available = max(first_xnys_open_after(datetime.now(UTC))[0], receipt.receipt_available_session)
+    required_end = max(target, available)
+    if required_end > calendar.end_session:
+        year_end = date(required_end.year, 12, 31)
+        extended_end = market_session_dates(year_end - timedelta(days=10), year_end)[-1]
+        extended = build_xnys_calendar_artifact(calendar.start_session, extended_end)
+        require_xnys_calendar_extension(calendar, extended)
+        write_xnys_calendar_artifact(root, extended)
+        calendar = extended
+    spec = prepare_s4_asset_session_run_spec(
+        root,
+        session_date=target,
+        parent_frontier=frontier,
+        calendar_artifact_id=calendar.calendar_artifact_id,
+        calendar_artifact_sha256=calendar.sha256,
+        reference_binding=prior_spec.reference_binding,
+        receipt_available_session=available,
+        writer_git_commit=writer,
+    )
+    run_s4_asset_session_incremental(root, spec)
 
 
 def _backfill_missing_figi(
@@ -441,13 +535,13 @@ def _backfill_missing_figi(
         external_figi_resolution_artifact=backfill.release_artifact,
     )
     _, ready_config_pin = prepare_s75_completion(root, ready_config)
-    ready = stage_s75_completion(root, ready_config_pin)
+    ready = stage_s75_completion(root, ready_config_pin, expected_current=current.sentinel_artifact)
     if ready.external_figi_resolution != backfill.release:
         raise I3ProductionCliError("S7.5 marker external FIGI release differs")
     return backfill, ready
 
 
-def _load_current_s75(root: Path, *, required: bool):
+def _load_current_s75(root: Path, *, required: bool) -> S75CompletionResult | None:
     marker_path = safe_relative_path(root, S75_CURRENT_MARKER_PATH)
     if not marker_path.is_file() or marker_path.is_symlink():
         if required:
