@@ -86,8 +86,9 @@ and S13 minute bars at the pilot stage**:
   preserves all 24,460,838 archived REST Daily Market Summary rows across 2,511 sessions.
   Its independently verified comparison with S11 is diagnostic; neither product fills or overrides
   the other.
-- S13 has a [one-session minute-bar pilot](docs/silver-s13-minute-pilot.md). It checks date-local
-  identity, sparse market windows and disk usage without publishing a minute-bar release.
+- The [S13 minute-bar pilot](docs/silver-s13-minute-pilot.md) replayed a normal and a half session
+  byte-for-byte (2,684,739 rows). Full-history output is estimated at 56–68 GB against 32.6 GB of
+  writable headroom at measurement time. No minute-bar release has been published.
 
 The final strict full audit is
 `/mnt/HC_Volume_106309665/american_stocks/manifests/audits/bronze/full-2026-07-12-v9.json`
