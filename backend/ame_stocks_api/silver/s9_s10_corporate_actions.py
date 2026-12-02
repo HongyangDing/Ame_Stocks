@@ -14,7 +14,7 @@ import hashlib
 import json
 import math
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from itertools import groupby
@@ -812,7 +812,9 @@ def verify_s9_s10_corporate_action_release(
 def _materialize_inventory(
     inventory: CorporateActionSourceInventory,
     identity: S75IdentitySnapshot | EventDayBindings,
-) -> tuple[pa.Table, dict[str, object]]:
+    *,
+    check_rows: Callable[[list[dict[str, object]], pa.Schema], None] | None = None,
+) -> tuple[pa.Table | None, dict[str, object]]:
     daily = isinstance(identity, EventDayBindings)
     aliases_by_ticker: defaultdict[str, list[AliasIdentityInterval]] = defaultdict(list)
     if not daily:
@@ -1002,17 +1004,20 @@ def _materialize_inventory(
         summary["adjustment_binding_counts"] = dict(
             sorted(Counter(row["adjustment_binding_status"] for row in rows).items())
         )
+    failed = [
+        check_id for check_id, result in summary["checks"].items() if result["status"] == "failed"
+    ]
+    if failed:
+        raise CorporateActionError(f"{inventory.dataset} critical QA failed: {failed}")
+    if check_rows is not None:
+        check_rows(rows, contract.arrow_schema)
+        return None, summary
     try:
         table = pa.Table.from_pylist(rows, schema=contract.arrow_schema)
     except (pa.ArrowException, TypeError, ValueError) as exc:
         raise CorporateActionError(
             f"{inventory.dataset} rows do not conform to {contract.table} schema"
         ) from exc
-    failed = [
-        check_id for check_id, result in summary["checks"].items() if result["status"] == "failed"
-    ]
-    if failed:
-        raise CorporateActionError(f"{inventory.dataset} critical QA failed: {failed}")
     return table, summary
 
 

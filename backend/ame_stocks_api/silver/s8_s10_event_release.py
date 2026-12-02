@@ -9,6 +9,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -55,6 +56,7 @@ _RULE = {
     "s8": "s8_day_bound_listing_v2",
     "s9_s10": "s9_s10_day_bound_adjustments_v2",
 }
+_REPLAY_BATCH_ROWS = 8192
 
 
 class EventReleaseError(RuntimeError):
@@ -225,18 +227,48 @@ def verify_day_events(
         if inputs.floor.isoformat() != document["availability_floor"]:
             raise EventReleaseError("event dependency availability differs")
         available = date.fromisoformat(document["release_available_session"])
-        tables, summary = _materialize(stage, inputs, available)
+        if stage == "s8":
+            _, rows, summary = ipo._materialize_listing_events(
+                inputs.inventory["ipos"], inputs.identity, event_available_session=available
+            )
+            _verify_row_batches(
+                parquet["asset_listing_event"],
+                "asset_listing_event",
+                rows,
+                DAILY_LISTING_CONTRACT.arrow_schema,
+            )
+            if _read_json(root, _pin(document["lineage_artifact"])) != ipo._lineage_document(
+                document["build_id"], inputs.inventory["ipos"]
+            ):
+                raise EventReleaseError("S8 source lineage does not reproduce")
+        else:
+            summary = {}
+            for kind, name in (("splits", "split_event"), ("dividends", "dividend_event")):
+                _, summary[kind] = action._materialize_inventory(
+                    inputs.inventory[kind],
+                    inputs.identity,
+                    check_rows=partial(_verify_row_batches, parquet[name], name),
+                )
         if summary != document["qa_summary"]:
             raise EventReleaseError("event QA summary does not reproduce")
-        for name, table in tables.items():
-            if not parquet[name].read().equals(table):
-                raise EventReleaseError(f"{name} rows do not reproduce")
-        if stage == "s8" and (
-            _read_json(root, _pin(document["lineage_artifact"]))
-            != ipo._lineage_document(document["build_id"], inputs.inventory["ipos"])
-        ):
-            raise EventReleaseError("S8 source lineage does not reproduce")
     return DayEventRelease(release, marker, document, True)
+
+
+def _verify_row_batches(
+    parquet: pq.ParquetFile,
+    name: str,
+    rows: list[dict[str, object]],
+    schema: pa.Schema,
+) -> None:
+    offset = 0
+    for actual in parquet.iter_batches(batch_size=_REPLAY_BATCH_ROWS, use_threads=False):
+        end = offset + actual.num_rows
+        expected = pa.RecordBatch.from_pylist(rows[offset:end], schema=schema)
+        if not actual.equals(expected):
+            raise EventReleaseError(f"{name} rows do not reproduce at batch starting {offset}")
+        offset = end
+    if offset != len(rows):
+        raise EventReleaseError(f"{name} row count does not reproduce")
 
 
 def _load_inputs(

@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from test_silver_s8_ipos import _row as _listing
@@ -182,3 +183,21 @@ def test_actions_bind_the_event_session_and_prevent_a_duplicate_adjustment(
     assert build_s9_s10_corporate_actions(tmp_path).release_id == result.release_id
     release = json.loads((tmp_path / result.release_artifact.path).read_text())
     assert release["release_available_session"] == "2026-09-02"
+
+
+def test_value_replay_streams_both_sides_and_checks_each_batch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    schema = pa.schema([("value", pa.int64())])
+    rows = [{"value": i} for i in range(5)]
+    path = tmp_path / "batches.parquet"
+    pq.write_table(pa.Table.from_pylist(rows, schema=schema), path)
+    monkeypatch.setattr(releases, "_REPLAY_BATCH_ROWS", 2)
+    monkeypatch.setattr(
+        pq.ParquetFile, "read", lambda *_args: pytest.fail("replay read an entire Parquet table")
+    )
+    releases._verify_row_batches(pq.ParquetFile(path), "events", rows, schema)
+    changed = [*rows[:2], {"value": 100}, *rows[3:]]
+    with pytest.raises(releases.EventReleaseError, match="starting 2"):
+        releases._verify_row_batches(pq.ParquetFile(path), "events", changed, schema)

@@ -14,7 +14,7 @@ ame-silver-corporate-actions verify --data-root <data-root> --release-id <id>
 
 `build` 用完整 Bronze 和同一份 S7.5 逐日身份快照生成两张表。输入未变时验证 manifest 和输出文件
 后直接复用，不重新解析历史来源。S7.5 只新增无相关事件的日期时也可复用。
-`verify` 可用固定来源独立逐值重放当前或指定 release。
+`verify` 可用固定来源独立重算当前或指定 release，并分批逐值比较，不同时持有两张完整 Arrow 表。
 
 完成标记位于：
 
@@ -37,6 +37,15 @@ manifests/silver/s9_s10/corporate_actions/daily_v2/CURRENT.json
 silver/schema=v2/corporate_actions/split_event/build_id=<id>/part-000.parquet
 silver/schema=v2/corporate_actions/dividend_event/build_id=<id>/part-000.parquet
 ```
+
+## v2 远程验收（2026-12-02）
+
+- Release ID 为 `d8f104ce615cea315d49c59fc67cee24aa101295bd1a5a3863adb6b73dd0fe48`，
+  发布可用日为 2026-12-02。构建耗时 226.57 秒。
+- 26,337 条拆股记录、710,559 条分红记录与 v1 的来源版本键、原始 payload 摘要及来源
+  指针逐行一致。三组已核对的换码拆股各只入选一次；全部 2,982 个拆股候选的经济事件键唯一。
+- USD 分红候选 239,012 条，经济事件键均唯一。150 条权利条款相同的未决记录保留但不应用。
+  WFG（2021-12-24）和 ALPS（2023-01-16）的非交易日记录没有被移日或纳入调整。
 
 ## 历史 v1 远程发布
 
