@@ -484,6 +484,7 @@ def test_run_delta_prepares_stages_and_marks_factor_ready(
     monkeypatch.setattr(cli, "_prepare_delta", lambda *_args, **_kwargs: prepared)
     monkeypatch.setattr(cli, "_stage_delta", lambda *_args: staged)
     monkeypatch.setattr(cli, "_load_current_s75", lambda *_args, **_kwargs: prior)
+    monkeypatch.setattr(cli, "first_xnys_open_after", lambda _utc: (date(2026, 8, 21), None))
     monkeypatch.setattr(
         cli,
         "prepare_s75_completion",

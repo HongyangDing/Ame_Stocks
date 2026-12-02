@@ -39,6 +39,7 @@ _MEMBERSHIP_COLUMNS = (
     "canonical_composite_figi",
     "canonical_share_class_figi",
     "share_class_id",
+    "issuer_id",
     "alias_segment_id",
     "alias_resolution_version_id",
     "asset_master_version_id",
@@ -63,6 +64,9 @@ class DailyIdentity:
     available_session: date | None = None
     external_figi_attempt_id: str | None = None
     active_common_stock: bool = False
+    share_class_id: str | None = None
+    share_class_figi: str | None = None
+    issuer_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +142,9 @@ class DailyIdentityBinding:
                 evidence_available_session=evidence,
                 available_session=self._available(row, evidence),
                 active_common_stock=active_cs,
+                share_class_id=row["share_class_id"],
+                share_class_figi=row["canonical_share_class_figi"],
+                issuer_id=row["issuer_id"],
             )
         if external and _is_missing_figi_active_cs(row):
             attempt_id, attempt = external

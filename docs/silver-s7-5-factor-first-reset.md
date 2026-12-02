@@ -84,7 +84,8 @@ ame-silver-identity-incremental run-delta --data-root <data-root>
 ```
 
 命令从当前 S7.5 marker 选择下一交易日。已有 S4 receipt 就复用，否则从已完成的 Bronze
-active/inactive 两份资产清单接续 S4；不会主动下载。中断后使用已写入的 S4 run spec 继续。
+active/inactive 两份资产清单接续 S4；缺来源时返回 `awaiting_source`，不会主动下载或推进发布。
+中断后使用已写入的 S4 run spec 继续。
 需要跨过旧日历末日时，只允许保留旧交易日及开盘时刻、向后追加覆盖的日历。
 目标分区通过六个硬门且当前指针未被另一任务推进时，写入：
 

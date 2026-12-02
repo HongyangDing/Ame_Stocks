@@ -39,6 +39,8 @@ from ame_stocks_api.silver.incremental_i3_production_contract import (
     load_i3_production_run_receipt_exact,
 )
 from ame_stocks_api.silver.s8_ipo_contract import ASSET_LISTING_EVENT_CONTRACT
+from ame_stocks_api.silver.s8_s10_event_contracts import DAILY_LISTING_CONTRACT
+from ame_stocks_api.silver.s75_event_identity import EventDayBindings
 from ame_stocks_core import PROVIDER_CONTRACT_VERSION, ProviderDataset, ProviderRequest
 
 S8_IPO_RULE_VERSION: Final = "s8_asset_listing_event_release_v1"
@@ -241,11 +243,12 @@ class S8IpoBuildResult:
     build_id: str
     release_id: str
     release_artifact: ArtifactPin
-    marker_artifact: ArtifactPin
+    marker_artifact: ArtifactPin | None
     output_artifact: ArtifactPin
     lineage_artifact: ArtifactPin
     summary: Mapping[str, object]
     reused: bool
+    release_available_session: date | None = None
 
 
 def load_ipo_source_inventory(
@@ -290,6 +293,34 @@ def build_s8_ipos(
     *,
     now: datetime | None = None,
 ) -> S8IpoBuildResult:
+    """Publish the day-bound release. The original v1 release remains readable."""
+
+    from ame_stocks_api.silver.s8_s10_event_release import build_day_events
+
+    return _day_event_result(build_day_events(data_root, "s8", now=now))
+
+
+def _day_event_result(release) -> S8IpoBuildResult:
+    doc = release.document
+    return S8IpoBuildResult(
+        doc["input_set_id"],
+        doc["build_id"],
+        doc["release_id"],
+        release.release_artifact,
+        release.marker_artifact,
+        release.output("asset_listing_event"),
+        _artifact(doc["lineage_artifact"]),
+        doc["qa_summary"],
+        release.reused,
+        date.fromisoformat(doc["release_available_session"]),
+    )
+
+
+def _build_s8_ipos_v1(
+    data_root: Path,
+    *,
+    now: datetime | None = None,
+) -> S8IpoBuildResult:
     """Build or reuse one complete small S8 release and update its current marker."""
 
     root = data_root.expanduser().resolve()
@@ -299,7 +330,7 @@ def build_s8_ipos(
 
     current_header = _current_release_header(root)
     if current_header is not None and current_header["input_set_id"] == input_set_id:
-        replay = verify_s8_ipos(root)
+        replay = verify_s8_ipos(root, _pin_file(root, S8_IPO_CURRENT_MARKER_PATH))
         return _with_reused(replay, True)
 
     built_at = (now or datetime.now(UTC)).astimezone(UTC)
@@ -377,10 +408,32 @@ def build_s8_ipos(
 def verify_s8_ipos(
     data_root: Path,
     marker_artifact: ArtifactPin | None = None,
+    *,
+    release_id: str | None = None,
 ) -> S8IpoBuildResult:
-    """Verify the current S8 marker and replay its immutable release."""
+    """Verify the current or explicitly pinned immutable release."""
+
+    from ame_stocks_api.silver.s8_s10_event_release import (
+        find_day_event_release,
+        marker_path,
+        verify_day_events,
+    )
 
     root = data_root.expanduser().resolve()
+    if release_id is not None:
+        if marker_artifact is not None:
+            raise S8IpoError("select S8 by release ID or marker, not both")
+        release_id = _digest(release_id, "S8 release ID")
+        pin = find_day_event_release(root, "s8", release_id)
+        return verify_s8_ipo_release(
+            root,
+            pin or _pin_file(root, f"{_S8_RELEASE_ROOT}/release_id={release_id}/manifest.json"),
+        )
+    daily_marker = marker_path("s8")
+    if (marker_artifact is not None and marker_artifact.path == daily_marker) or (
+        marker_artifact is None and safe_relative_path(root, daily_marker).exists()
+    ):
+        return _day_event_result(verify_day_events(root, "s8", marker_artifact=marker_artifact))
     marker_pin = marker_artifact or _pin_file(root, S8_IPO_CURRENT_MARKER_PATH)
     marker = _read_exact_json(root, marker_pin, label="S8 current marker", canonical=False)
     required = {
@@ -421,7 +474,14 @@ def verify_s8_ipos(
 def verify_s8_ipo_release(data_root: Path, release_artifact: ArtifactPin) -> S8IpoBuildResult:
     """Replay one immutable S8 release from its exact old source and S7.5 pins."""
 
+    from ame_stocks_api.silver.s8_s10_event_release import (
+        is_day_event_release,
+        verify_day_events,
+    )
+
     root = data_root.expanduser().resolve()
+    if is_day_event_release("s8", release_artifact):
+        return _day_event_result(verify_day_events(root, "s8", release_artifact))
     release = _read_exact_json(root, release_artifact, label="S8 release", canonical=True)
     required = {
         "algorithm_digest",
@@ -898,7 +958,7 @@ def _verify_immutable_s75_marker(root: Path, pin: ArtifactPin):
 
 def _materialize_listing_events(
     inventory: IpoSourceInventory,
-    identity: S75IdentitySnapshot,
+    identity: S75IdentitySnapshot | EventDayBindings,
     *,
     event_available_session: date,
 ) -> tuple[pa.Table, list[dict[str, object]], dict[str, object]]:
@@ -929,9 +989,11 @@ def _materialize_listing_events(
             ordered[0] if status in {"unique", "primary_exchange_only_variant"} else None
         )
 
+    daily = isinstance(identity, EventDayBindings)
     aliases_by_ticker: defaultdict[str, list[AliasIdentityInterval]] = defaultdict(list)
-    for alias in identity.aliases:
-        aliases_by_ticker[alias.ticker].append(alias)
+    if not daily:
+        for alias in identity.aliases:
+            aliases_by_ticker[alias.ticker].append(alias)
     rows: list[dict[str, object]] = []
     for version_id, occurrences in by_version.items():
         occurrences.sort(
@@ -950,29 +1012,13 @@ def _materialize_listing_events(
         ):
             raise S8IpoError("one IPO version ID maps to different provider payloads")
         listing_date = first.normalized["listing_date"]
-        matched = [
-            alias
-            for alias in aliases_by_ticker[first.normalized["ticker"]]
-            if alias.valid_from_session <= listing_date <= alias.valid_through_session
-        ]
-        if listing_date < identity.coverage_start_session:
-            binding_status = "before_s7_coverage"
-            alias = None
-        elif listing_date > identity.terminal_session:
-            binding_status = "after_s7_cutoff"
-            alias = None
-        elif not matched:
-            binding_status = "unresolved_in_s7"
-            alias = None
-        elif len(matched) != 1:
-            binding_status = "ambiguous_s7_alias"
-            alias = None
-        elif not matched[0].backtest_identity_eligible:
-            binding_status = "ineligible_s7_alias"
-            alias = None
+        ticker = first.normalized["ticker"]
+        if daily:
+            binding_status, alias = identity.bind(listing_date, ticker)
         else:
-            binding_status = "matched_s7_alias"
-            alias = matched[0]
+            binding_status, alias = _bind_listing_alias(
+                identity, aliases_by_ticker, listing_date, ticker
+            )
         occurrence_payloads = [item.lineage_payload() for item in occurrences]
         occurrence_set_digest = stable_digest(
             {
@@ -1021,7 +1067,10 @@ def _materialize_listing_events(
             "source_page_sequence": first.source_page_sequence,
             "source_row_ordinal": first.source_row_ordinal,
         }
+        if daily:
+            row["identity_available_session"] = alias.identity_available_session if alias else None
         rows.append(row)
+    ambiguity = _select_asset_listing_representatives(rows) if daily else None
     rows.sort(
         key=lambda row: (
             row["listing_date"],
@@ -1030,11 +1079,14 @@ def _materialize_listing_events(
             row["listing_event_version_id"],
         )
     )
+    contract = DAILY_LISTING_CONTRACT if daily else ASSET_LISTING_EVENT_CONTRACT
     try:
-        table = pa.Table.from_pylist(rows, schema=ASSET_LISTING_EVENT_CONTRACT.arrow_schema)
+        table = pa.Table.from_pylist(rows, schema=contract.arrow_schema)
     except (pa.ArrowException, TypeError, ValueError) as exc:
         raise S8IpoError("S8 rows do not conform to asset_listing_event schema") from exc
-    summary = _qa_summary(rows, inventory)
+    summary = _qa_summary(rows, inventory, contract=contract)
+    if ambiguity is not None:
+        summary["assets_with_ambiguous_listing_dates"] = ambiguity
     failed = [
         check_id for check_id, result in summary["checks"].items() if result["status"] == "failed"
     ]
@@ -1043,7 +1095,51 @@ def _materialize_listing_events(
     return table, rows, summary
 
 
-def _qa_summary(rows: list[dict[str, object]], inventory: IpoSourceInventory) -> dict[str, object]:
+def _bind_listing_alias(identity, aliases_by_ticker, listing_date, ticker):
+    if listing_date < identity.coverage_start_session:
+        return "before_s7_coverage", None
+    if listing_date > identity.terminal_session:
+        return "after_s7_cutoff", None
+    matched = [
+        alias
+        for alias in aliases_by_ticker[ticker]
+        if alias.valid_from_session <= listing_date <= alias.valid_through_session
+    ]
+    if not matched:
+        return "unresolved_in_s7", None
+    if len(matched) != 1:
+        return "ambiguous_s7_alias", None
+    if not matched[0].backtest_identity_eligible:
+        return "ineligible_s7_alias", None
+    return "matched_s7_alias", matched[0]
+
+
+def _select_asset_listing_representatives(rows: list[dict[str, object]]) -> int:
+    by_asset = defaultdict(list)
+    for row in rows:
+        if row["research_identity_eligible"]:
+            by_asset[row["asset_id"]].append(row)
+        elif row["listing_age_representative"]:
+            row["listing_age_representative"] = False
+    ambiguous = 0
+    for group in by_asset.values():
+        candidates = [row for row in group if row["listing_age_representative"]]
+        for row in candidates:
+            row["listing_age_representative"] = False
+        if len({row["listing_date"] for row in group}) > 1:
+            ambiguous += 1
+        elif candidates:
+            representative = min(candidates, key=lambda row: row["listing_event_version_id"])
+            representative["listing_age_representative"] = True
+    return ambiguous
+
+
+def _qa_summary(
+    rows: list[dict[str, object]],
+    inventory: IpoSourceInventory,
+    *,
+    contract=ASSET_LISTING_EVENT_CONTRACT,
+) -> dict[str, object]:
     keys = [(row["listing_event_id"], row["listing_event_version_id"]) for row in rows]
     duplicate_rows = len(keys) - len(set(keys))
     eligible_missing = sum(
@@ -1055,11 +1151,18 @@ def _qa_summary(rows: list[dict[str, object]], inventory: IpoSourceInventory) ->
         row["listing_event_id"] for row in rows if row["listing_age_representative"]
     )
     multiple_representatives = sum(value > 1 for value in representatives.values())
+    if contract is DAILY_LISTING_CONTRACT:
+        per_asset = Counter(row["asset_id"] for row in rows if row["listing_age_representative"])
+        multiple_representatives += sum(value > 1 for value in per_asset.values())
     availability_violations = sum(
         row["event_available_session"] < row["source_available_session"]
         or (
             row["identity_evidence_available_session"] is not None
             and row["event_available_session"] < row["identity_evidence_available_session"]
+        )
+        or (
+            row.get("identity_available_session") is not None
+            and row["event_available_session"] < row["identity_available_session"]
         )
         for row in rows
     )
@@ -1088,9 +1191,9 @@ def _qa_summary(rows: list[dict[str, object]], inventory: IpoSourceInventory) ->
             not bool(row["research_identity_eligible"]) for row in rows
         ),
     }
-    contract_rules = {item.check_id: item for item in ASSET_LISTING_EVENT_CONTRACT.qa_rules}
+    contract_rules = {item.check_id: item for item in contract.qa_rules}
     checks: dict[str, object] = {}
-    for check_id in ASSET_LISTING_EVENT_CONTRACT.required_qa_checks:
+    for check_id in contract.required_qa_checks:
         rule = contract_rules[check_id]
         numerator = int(numerators[check_id])
         checks[check_id] = {
@@ -1200,9 +1303,8 @@ def _read_alias_projection_exact(root: Path, pin: ArtifactPin, row_count: int) -
         raise S8IpoError(f"S7.5 alias segment differs from pin: {pin.path}")
     try:
         parquet = pq.ParquetFile(path)
-        if (
-            parquet.metadata.num_rows != row_count
-            or not parquet.schema_arrow.equals(I3_V2_CONTRACTS["ticker_alias"].arrow_schema)
+        if parquet.metadata.num_rows != row_count or not parquet.schema_arrow.equals(
+            I3_V2_CONTRACTS["ticker_alias"].arrow_schema
         ):
             raise S8IpoError("S7.5 alias segment schema or row count differs")
         return parquet.read(columns=list(_ALIAS_PROJECTION))

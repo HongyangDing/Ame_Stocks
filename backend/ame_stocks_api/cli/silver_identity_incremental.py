@@ -80,6 +80,12 @@ class I3ProductionCliError(RuntimeError):
     """Raised for an unavailable or malformed production CLI binding."""
 
 
+class _AwaitingBronze(RuntimeError):
+    def __init__(self, session: date) -> None:
+        self.session = session
+        super().__init__(f"next Bronze assets pair is not complete for {session.isoformat()}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ame-silver-identity-incremental",
@@ -180,6 +186,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     prior.config.completion_available_session,
                 )
             staged = _stage_delta(root, prepared.run_spec_artifact)
+            ready_available = max(ready_available, first_xnys_open_after(datetime.now(UTC))[0])
             ready_config = S75CompletionConfig(
                 delta_completion_artifact=staged.completion_pin,
                 delta_deep_attestation_artifact=staged.deep_attestation_pin,
@@ -243,6 +250,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 deep_attestation_pin=deep,
                 reused=True,
             )
+    except _AwaitingBronze as exc:
+        payload = {
+            "command": args.command,
+            "state": "awaiting_source",
+            "next_session": exc.session.isoformat(),
+            "reason": str(exc),
+            "publish_authorized": False,
+        }
     except Exception as exc:
         failure: dict[str, object] = {
             "command": args.command,
@@ -451,14 +466,15 @@ def _prepare_next_s4(
     if resumed is None:
         for relative in canonical_asset_session_manifest_paths(target):
             manifest = safe_relative_path(root, relative)
+            if not manifest.exists():
+                raise _AwaitingBronze(target)
             if not manifest.is_file() or manifest.is_symlink():
-                raise I3ProductionCliError(
-                    f"next Bronze assets pair is not ready: {target.isoformat()}"
-                )
-            if json.loads(manifest.read_bytes()).get("status") != "complete":
-                raise I3ProductionCliError(
-                    f"next Bronze assets pair is not complete: {target.isoformat()}"
-                )
+                raise I3ProductionCliError("next Bronze asset manifest is not a regular file")
+            status = json.loads(manifest.read_bytes()).get("status")
+            if status in {"in_progress", "failed"}:
+                raise _AwaitingBronze(target)
+            if status != "complete":
+                raise I3ProductionCliError("next Bronze asset manifest has an invalid status")
 
     (prior_pin,) = current.run_spec.i2_receipts
     receipt, prior_spec = load_s4_session_receipt_plan(root, prior_pin.artifact)
@@ -482,8 +498,7 @@ def _prepare_next_s4(
     available = max(first_xnys_open_after(datetime.now(UTC))[0], receipt.receipt_available_session)
     required_end = max(target, available)
     if required_end > calendar.end_session:
-        year_end = date(required_end.year, 12, 31)
-        extended_end = market_session_dates(year_end - timedelta(days=10), year_end)[-1]
+        extended_end = market_session_dates(required_end, required_end + timedelta(days=90))[-1]
         extended = build_xnys_calendar_artifact(calendar.start_session, extended_end)
         require_xnys_calendar_extension(calendar, extended)
         write_xnys_calendar_artifact(root, extended)

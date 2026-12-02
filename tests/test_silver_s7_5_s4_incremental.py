@@ -16,6 +16,7 @@ import pytest
 from ame_stocks_api.artifacts import write_bytes_immutable
 from ame_stocks_api.cli import silver_assets_incremental as incremental_cli
 from ame_stocks_api.cli import silver_assets_incremental_bootstrap as bootstrap_cli
+from ame_stocks_api.cli import silver_identity_incremental as identity_cli
 from ame_stocks_api.silver import asset_incremental as incremental
 from ame_stocks_api.silver.asset_contract import ASSET_CONTRACTS
 from ame_stocks_api.silver.asset_incremental import (
@@ -1075,6 +1076,7 @@ def test_next_session_does_not_read_parent_parquet_content(
 
 def test_append_across_year_end_requires_preserving_the_exact_calendar_prefix(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first_day = date(2026, 12, 31)
     next_day = date(2027, 1, 4)
@@ -1108,11 +1110,72 @@ def test_append_across_year_end_requires_preserving_the_exact_calendar_prefix(
 
     with pytest.raises(XNYSCalendarArtifactError, match="preserve the parent prefix"):
         run_s4_asset_session_incremental(tmp_path, plan(first_day))
-    second = run_s4_asset_session_incremental(tmp_path, plan(calendar.start_session))
+
+    current = SimpleNamespace(
+        run_spec=SimpleNamespace(
+            terminal_session=first_day,
+            i2_receipts=(
+                SimpleNamespace(
+                    artifact=first.receipt_artifact,
+                    receipt_id=first.receipt.receipt_id,
+                ),
+            ),
+        )
+    )
+    monkeypatch.setattr(identity_cli, "first_xnys_open_after", lambda _: (next_day, None))
+    monkeypatch.setattr(identity_cli, "verify_s4_incremental_git_checkout", lambda *_args: None)
+
+    def interrupted(root, spec):
+        def crash(name):
+            if name == "after_transform":
+                raise RuntimeError("simulated interruption")
+
+        return run_s4_asset_session_incremental(root, spec, transition_barrier=crash)
+
+    monkeypatch.setattr(identity_cli, "run_s4_asset_session_incremental", interrupted)
+    with pytest.raises(RuntimeError, match="simulated interruption"):
+        identity_cli._prepare_next_s4(tmp_path, current, calendar, next_day)
+    monkeypatch.setattr(
+        identity_cli, "run_s4_asset_session_incremental", run_s4_asset_session_incremental
+    )
+    monkeypatch.setattr(
+        identity_cli,
+        "first_xnys_open_after",
+        lambda *_: pytest.fail("expected to resume the saved plan"),
+    )
+    identity_cli._prepare_next_s4(tmp_path, current, calendar, next_day)
+    second = load_completed_s4_asset_session_run(tmp_path, next_day)
     assert second.receipt.session_date == next_day
     replay = load_completed_s4_asset_session_run(tmp_path, first_day)
     assert replay.receipt_artifact == first.receipt_artifact
     assert replay.run_spec_artifact == first.run_spec_artifact
+
+
+def test_pending_next_bronze_day_reports_a_wait_without_advancing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    terminal, next_day = date(2026, 7, 10), date(2026, 7, 13)
+    calendar = build_xnys_calendar_artifact(terminal, next_day)
+    current = SimpleNamespace(
+        run_spec=SimpleNamespace(
+            terminal_session=terminal,
+            calendar=SimpleNamespace(
+                calendar_artifact_id=calendar.calendar_artifact_id,
+                artifact=SimpleNamespace(sha256=calendar.sha256),
+            ),
+        )
+    )
+    monkeypatch.setattr(identity_cli, "_load_current_s75", lambda *_args, **_kwargs: current)
+    monkeypatch.setattr(
+        identity_cli, "load_xnys_calendar_artifact", lambda *_args, **_kwargs: calendar
+    )
+    assert identity_cli.main(["run-delta", "--data-root", str(tmp_path)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["state"] == "awaiting_source"
+    assert payload["next_session"] == next_day.isoformat()
+    assert not tuple(tmp_path.iterdir())
 
 
 def test_next_session_rejects_rehashed_parent_receipt_inconsistent_with_its_run_spec(

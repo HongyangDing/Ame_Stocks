@@ -17,9 +17,11 @@ from ame_stocks_api.silver.s8_ipos import (
     AliasIdentityInterval,
     S8IpoError,
     S75IdentitySnapshot,
-    build_s8_ipos,
     load_ipo_source_inventory,
     verify_s8_ipos,
+)
+from ame_stocks_api.silver.s8_ipos import (
+    _build_s8_ipos_v1 as build_s8_ipos,
 )
 from ame_stocks_core import PROVIDER_CONTRACT_VERSION, ProviderDataset, ProviderRequest
 
@@ -354,6 +356,7 @@ def test_cli_build_and_verify_emit_compact_operational_result(
         rows=[_row("AAA", "2024-02-01")],
     )
     _patch_snapshot(monkeypatch, _snapshot(_alias("AAA")))
+    monkeypatch.setattr(cli, "build_s8_ipos", build_s8_ipos)
 
     assert cli.main(["build", "--data-root", str(tmp_path)]) == 0
     built = json.loads(capsys.readouterr().out)

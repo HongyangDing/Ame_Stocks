@@ -9,19 +9,20 @@ S11 或 S15。
 ```bash
 ame-silver-corporate-actions build --data-root <data-root>
 ame-silver-corporate-actions verify --data-root <data-root>
+ame-silver-corporate-actions verify --data-root <data-root> --release-id <id>
 ```
 
-`build` 验证完整 Bronze manifest、gzip 页及 S7.5 marker，生成或复用一个内容寻址 release，随后
-执行一次精确重放。`verify` 从 release 绑定的旧 manifest 与旧 S7.5 marker 重建两张表并逐值比较。
-没有 preview、Full、Publish 三套重复入口，也没有额外审批目录。
+`build` 用完整 Bronze 和同一份 S7.5 逐日身份快照生成两张表。输入未变时验证 manifest 和输出文件
+后直接复用，不重新解析历史来源。S7.5 只新增无相关事件的日期时也可复用。
+`verify` 可用固定来源独立逐值重放当前或指定 release。
 
 完成标记位于：
 
 ```text
-manifests/silver/s9_s10/corporate_actions/S9_S10_COMPLETE.json
+manifests/silver/s9_s10/corporate_actions/daily_v2/CURRENT.json
 ```
 
-成功状态为 `factor_ready_for_s11`，同时保留 `s11_started=false`；S9/S10 不自行启动行情层。
+新旧 release 和数据分开保存。构建不启动行情层或因子任务。
 
 ## 输入和输出
 
@@ -33,11 +34,11 @@ manifests/silver/s9_s10/corporate_actions/S9_S10_COMPLETE.json
 输出是：
 
 ```text
-silver/schema=v1/corporate_actions/split_event/build_id=<id>/part-000.parquet
-silver/schema=v1/corporate_actions/dividend_event/build_id=<id>/part-000.parquet
+silver/schema=v2/corporate_actions/split_event/build_id=<id>/part-000.parquet
+silver/schema=v2/corporate_actions/dividend_event/build_id=<id>/part-000.parquet
 ```
 
-## 正式远程发布
+## 历史 v1 远程发布
 
 2026-09-01 的正式构建和独立进程复验均已通过：
 
@@ -72,8 +73,11 @@ volume_factor_old_to_new  = split_to / split_from
 股份数的乘数为 2。Massive `historical_adjustment_factor` 原样保存为
 `provider_historical_adjustment_factor`，只用于回顾性 QA；它不能作为单事件因子再次连乘。
 
-同 ticker、同 execution date 的多个 provider event 继续保持多行。日频 S15 可以对价格因子取乘积；
-乘法可交换，因此 S9 不伪造源数据并未提供的日内事件顺序。
+同日多个 provider event 继续保持多行。换码时重复报送的 SLE/SLGG、XTIA/INPX、LENZ/GRPH
+按已复核的原始事件 ID、ticker、执行日和比例精确匹配，保留证据和两条源记录，只允许当天
+原生身份有效的新代码记录入选。其余同资产、同日、同经济比例的无法区分事件全部暂缓。
+消费者只用 `split_adjustment_candidate=true` 的 `economic_event_id` 各一次，不把
+`selected_for_adjustment` 当作可执行候选。不同经济比例的同日事件不因同日自动合并。
 
 ## S10 分红语义
 
@@ -83,26 +87,21 @@ volume_factor_old_to_new  = split_to / split_from
 只有同时满足以下条件的版本才是 `total_return_adjustment_candidate=true`：
 
 1. 它是该 provider event 的唯一最新版本；
-2. ex-date 上精确命中一个 S7.5 eligible alias；
-3. `currency=USD`。
+2. ex-date 是实际交易日，精确命中同日 S7.5 原生合格身份；
+3. `currency=USD`，相同资产与经济条款没有未解重叠。
 
 非 USD 和缺失币种事件仍保留；在 FX policy 存在前不会进入 USD 总收益。所有 distribution type
 都保留，`special`、`irregular` 和 `unknown` 不会被伪装成普通季度分红。
 
 `announcement_signal_eligible` 恒为 false。Bronze 只有 declaration calendar date，没有发布时间和
 历史 vintage，因此不能用 2026 年抓取的快照制造历史公告信号。ex-date 仍是以后构造已实现总收益的
-经济日期；项目抓取时间另存为 `source_available_session`，两条时间轴不混用。
+经济日期。输入可用日与项目实际完成后的 `release_available_session` 另存。
+当前表按截至发布时的唯一最新版本构建，严格 as-known 读取不能提前消费该 release。
 
 ## 身份和可交易性边界
 
-两张表都只用精确 ticker + event date 命中 S7.5 terminal alias interval。匹配状态包括：
-
-- `matched_s7_alias`；
-- `before_s7_coverage`；
-- `after_s7_cutoff`；
-- `unresolved_in_s7`；
-- `ambiguous_s7_alias`；
-- `ineligible_s7_alias`。
+两张表都用精确 ticker + event date 绑定同日 `universe_daily` 的原生 alias 版本。
+非交易日的 provider 日期保留原样，不自动挪到前一日或次日。无同日原生身份不会被套用终点 alias。
 
 没有唯一 eligible identity 的事件仍输出，但 adjustment candidate 为 false。这里的
 `research_identity_eligible` 只是身份层必要条件，不是最终 tradability；S14/S15 仍需结合证券类型、

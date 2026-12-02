@@ -154,14 +154,14 @@ canonical identity split and the exact SOR/XZO/ANABV relation registries are doc
 `backtest_identity_eligible` remains only the identity-layer prerequisite for opening a position;
 security type, price/liquidity, entitlement/corporate-action, and strategy policy still determine
 final tradability. S8 `ipos` now has a small, single-command `asset_listing_event` implementation
-documented in [docs/silver-s8-ipos.md](docs/silver-s8-ipos.md). It consumes an immutable S7.5 marker,
-preserves unresolved events as research-ineligible, and derives listing age only at factor read time;
-the formal remote S8 release is factor-ready and future source additions use the same
-`ame-silver-ipos build` command. S9/S10 use the equally small
+documented in [docs/silver-s8-ipos.md](docs/silver-s8-ipos.md). It binds listing-day S7.5 identity
+and exposes at most one unambiguous listing date per asset. Do not use unresolved listing events
+as factor inputs. S9/S10 use the same day-local identity through
 `ame-silver-corporate-actions build` entry point documented in
 [docs/silver-s9-s10-corporate-actions.md](docs/silver-s9-s10-corporate-actions.md). The combined
-release preserves provider revisions and unresolved events, calculates split event ratios
-independently, and exposes only exact-identity USD cash events as S15 total-return candidates.
+release preserves provider revisions, applies each reviewed economic split once, and exposes only
+eligible on-session USD distributions as total-return candidates. Both commands reuse an unchanged
+release without replaying Bronze and support exact verification by release ID.
 S11 uses the single `ame-silver-day-bars build` entry point documented in
 [docs/silver-s11-day-bars.md](docs/silver-s11-day-bars.md). The v2 builder uses same-session S7.5
 memberships and scoped external FIGI evidence, fixes availability at publication, and reads data

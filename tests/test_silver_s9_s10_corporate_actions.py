@@ -19,9 +19,11 @@ from ame_stocks_api.silver.s9_s10_contract import (
 )
 from ame_stocks_api.silver.s9_s10_corporate_actions import (
     CorporateActionError,
-    build_s9_s10_corporate_actions,
     load_corporate_action_source_inventory,
     verify_s9_s10_corporate_actions,
+)
+from ame_stocks_api.silver.s9_s10_corporate_actions import (
+    _build_s9_s10_v1 as build_s9_s10_corporate_actions,
 )
 from ame_stocks_core import PROVIDER_CONTRACT_VERSION, ProviderDataset, ProviderRequest
 
@@ -430,6 +432,7 @@ def test_cli_build_and_verify_emit_one_compact_result(
 ) -> None:
     _write_minimum_sources(tmp_path)
     _patch_snapshot(monkeypatch, _snapshot(_alias("AAA")))
+    monkeypatch.setattr(cli, "build_s9_s10_corporate_actions", build_s9_s10_corporate_actions)
 
     assert cli.main(["build", "--data-root", str(tmp_path)]) == 0
     built = json.loads(capsys.readouterr().out)

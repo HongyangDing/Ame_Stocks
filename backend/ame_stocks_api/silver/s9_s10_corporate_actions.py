@@ -33,10 +33,16 @@ from ame_stocks_api.artifacts import (
 )
 from ame_stocks_api.silver.availability import first_xnys_open_after
 from ame_stocks_api.silver.incremental_contract import ArtifactPin, IncrementalContractError
+from ame_stocks_api.silver.s8_s10_event_contracts import (
+    DAILY_DIVIDEND_CONTRACT,
+    DAILY_SPLIT_CONTRACT,
+)
 from ame_stocks_api.silver.s9_s10_contract import (
     DIVIDEND_EVENT_CONTRACT,
     SPLIT_EVENT_CONTRACT,
 )
+from ame_stocks_api.silver.s9_s10_economic_events import ADJUSTMENT_READY, group_adjustments
+from ame_stocks_api.silver.s75_event_identity import EventDayBindings
 from ame_stocks_api.silver.s75_identity_snapshot import (
     AliasIdentityInterval,
     S75IdentitySnapshot,
@@ -151,11 +157,12 @@ class S9S10BuildResult:
     build_id: str
     release_id: str
     release_artifact: ArtifactPin
-    marker_artifact: ArtifactPin
+    marker_artifact: ArtifactPin | None
     split_output_artifact: ArtifactPin
     dividend_output_artifact: ArtifactPin
     summary: Mapping[str, object]
     reused: bool
+    release_available_session: date | None = None
 
 
 def load_corporate_action_source_inventory(
@@ -456,6 +463,34 @@ def build_s9_s10_corporate_actions(
     *,
     now: datetime | None = None,
 ) -> S9S10BuildResult:
+    """Publish day-bound corporate actions without rewriting a previous release."""
+
+    from ame_stocks_api.silver.s8_s10_event_release import build_day_events
+
+    return _day_event_result(build_day_events(data_root, "s9_s10", now=now))
+
+
+def _day_event_result(release) -> S9S10BuildResult:
+    doc = release.document
+    return S9S10BuildResult(
+        doc["input_set_id"],
+        doc["build_id"],
+        doc["release_id"],
+        release.release_artifact,
+        release.marker_artifact,
+        release.output("split_event"),
+        release.output("dividend_event"),
+        doc["qa_summary"],
+        release.reused,
+        date.fromisoformat(doc["release_available_session"]),
+    )
+
+
+def _build_s9_s10_v1(
+    data_root: Path,
+    *,
+    now: datetime | None = None,
+) -> S9S10BuildResult:
     """Build or reuse one atomic S9/S10 release and update its current marker."""
 
     root = data_root.expanduser().resolve()
@@ -466,7 +501,9 @@ def build_s9_s10_corporate_actions(
 
     current = _current_release_header(root)
     if current is not None and current["input_set_id"] == input_set_id:
-        return _with_reused(verify_s9_s10_corporate_actions(root), True)
+        return _with_reused(
+            verify_s9_s10_corporate_actions(root, _pin_file(root, S9_S10_CURRENT_MARKER_PATH)), True
+        )
 
     timestamp = now or datetime.now(UTC)
     if timestamp.tzinfo is None or timestamp.utcoffset() is None:
@@ -568,10 +605,32 @@ def build_s9_s10_corporate_actions(
 def verify_s9_s10_corporate_actions(
     data_root: Path,
     marker_artifact: ArtifactPin | None = None,
+    *,
+    release_id: str | None = None,
 ) -> S9S10BuildResult:
     """Verify the current S9/S10 marker and replay its immutable release."""
 
+    from ame_stocks_api.silver.s8_s10_event_release import (
+        find_day_event_release,
+        marker_path,
+        verify_day_events,
+    )
+
     root = data_root.expanduser().resolve()
+    if release_id is not None:
+        if marker_artifact is not None:
+            raise CorporateActionError("select S9/S10 by release ID or marker, not both")
+        release_id = _digest(release_id, "S9/S10 release ID")
+        pin = find_day_event_release(root, "s9_s10", release_id)
+        return verify_s9_s10_corporate_action_release(
+            root,
+            pin or _pin_file(root, f"{_RELEASE_ROOT}/release_id={release_id}/manifest.json"),
+        )
+    daily_marker = marker_path("s9_s10")
+    if (marker_artifact is not None and marker_artifact.path == daily_marker) or (
+        marker_artifact is None and safe_relative_path(root, daily_marker).exists()
+    ):
+        return _day_event_result(verify_day_events(root, "s9_s10", marker_artifact=marker_artifact))
     marker_pin = marker_artifact or _pin_file(root, S9_S10_CURRENT_MARKER_PATH)
     marker = _read_exact_json(root, marker_pin, label="S9/S10 current marker", canonical=False)
     required = {
@@ -614,7 +673,14 @@ def verify_s9_s10_corporate_action_release(
 ) -> S9S10BuildResult:
     """Replay one immutable combined release from its exact old source pins."""
 
+    from ame_stocks_api.silver.s8_s10_event_release import (
+        is_day_event_release,
+        verify_day_events,
+    )
+
     root = data_root.expanduser().resolve()
+    if is_day_event_release("s9_s10", release_artifact):
+        return _day_event_result(verify_day_events(root, "s9_s10", release_artifact))
     release = _read_exact_json(root, release_artifact, label="S9/S10 release", canonical=True)
     required = {
         "algorithm_digest",
@@ -745,11 +811,13 @@ def verify_s9_s10_corporate_action_release(
 
 def _materialize_inventory(
     inventory: CorporateActionSourceInventory,
-    identity: S75IdentitySnapshot,
+    identity: S75IdentitySnapshot | EventDayBindings,
 ) -> tuple[pa.Table, dict[str, object]]:
+    daily = isinstance(identity, EventDayBindings)
     aliases_by_ticker: defaultdict[str, list[AliasIdentityInterval]] = defaultdict(list)
-    for alias in identity.aliases:
-        aliases_by_ticker[alias.ticker].append(alias)
+    if not daily:
+        for alias in identity.aliases:
+            aliases_by_ticker[alias.ticker].append(alias)
     ordered = sorted(
         inventory.occurrences,
         key=lambda item: (
@@ -795,12 +863,13 @@ def _materialize_inventory(
                     f"one {inventory.dataset} version ID maps to different payloads"
                 )
             selected = version_id == selected_version_id
-            binding_status, alias = _bind_identity(
-                identity,
-                aliases_by_ticker,
-                ticker=str(first.normalized["ticker"]),
-                event_date=first.event_date,
-            )
+            ticker = str(first.normalized["ticker"])
+            if daily:
+                binding_status, alias = identity.bind(first.event_date, ticker)
+            else:
+                binding_status, alias = _bind_identity(
+                    identity, aliases_by_ticker, ticker=ticker, event_date=first.event_date
+                )
             occurrence_payloads = [item.lineage_payload() for item in occurrences]
             common: dict[str, object] = {
                 "provider_event_id": provider_event_id,
@@ -842,6 +911,10 @@ def _materialize_inventory(
                 "source_page_sequence": first.source_page_sequence,
                 "source_row_ordinal": first.source_row_ordinal,
             }
+            if daily:
+                common["identity_available_session"] = (
+                    alias.identity_available_session if alias else None
+                )
             if inventory.dataset == ProviderDataset.SPLITS.value:
                 split_from = float(first.normalized["split_from"])
                 split_to = float(first.normalized["split_to"])
@@ -884,7 +957,10 @@ def _materialize_inventory(
                 )
             rows.append(common)
 
-    if inventory.dataset == ProviderDataset.SPLITS.value:
+    is_split = inventory.dataset == ProviderDataset.SPLITS.value
+    if daily:
+        group_adjustments(rows, split=is_split)
+    if is_split:
         same_day = Counter(
             (row["ticker"], row["execution_date"]) for row in rows if row["selected_for_adjustment"]
         )
@@ -900,8 +976,8 @@ def _materialize_inventory(
                 row["event_version_id"],
             )
         )
-        contract = SPLIT_EVENT_CONTRACT
-        summary = _split_qa_summary(rows, inventory)
+        contract = DAILY_SPLIT_CONTRACT if daily else SPLIT_EVENT_CONTRACT
+        summary = _split_qa_summary(rows, inventory, contract=contract)
     else:
         same_day = Counter(
             (row["ticker"], row["ex_dividend_date"])
@@ -920,8 +996,12 @@ def _materialize_inventory(
                 row["event_version_id"],
             )
         )
-        contract = DIVIDEND_EVENT_CONTRACT
-        summary = _dividend_qa_summary(rows, inventory)
+        contract = DAILY_DIVIDEND_CONTRACT if daily else DIVIDEND_EVENT_CONTRACT
+        summary = _dividend_qa_summary(rows, inventory, contract=contract)
+    if daily:
+        summary["adjustment_binding_counts"] = dict(
+            sorted(Counter(row["adjustment_binding_status"] for row in rows).items())
+        )
     try:
         table = pa.Table.from_pylist(rows, schema=contract.arrow_schema)
     except (pa.ArrowException, TypeError, ValueError) as exc:
@@ -939,6 +1019,8 @@ def _materialize_inventory(
 def _split_qa_summary(
     rows: list[dict[str, object]],
     inventory: CorporateActionSourceInventory,
+    *,
+    contract=SPLIT_EVENT_CONTRACT,
 ) -> dict[str, object]:
     keys = [(row["provider_event_id"], row["event_version_id"]) for row in rows]
     selected_counts = Counter(
@@ -978,7 +1060,11 @@ def _split_qa_summary(
         "eligible_missing_identity_rows": _eligible_missing_identity(rows),
         "split_candidate_semantics_violation_rows": sum(
             bool(row["split_adjustment_candidate"])
-            != (bool(row["selected_for_adjustment"]) and bool(row["research_identity_eligible"]))
+            != (
+                bool(row["selected_for_adjustment"])
+                and bool(row["research_identity_eligible"])
+                and _economic_candidate_allowed(row, daily=contract is DAILY_SPLIT_CONTRACT)
+            )
             for row in rows
         ),
         "unresolved_identity_rows": sum(
@@ -1011,7 +1097,7 @@ def _split_qa_summary(
         "adjustment_type_counts": dict(
             sorted(Counter(str(row["adjustment_type"]) for row in rows).items())
         ),
-        "checks": _evaluate_checks(SPLIT_EVENT_CONTRACT, numerators, len(rows)),
+        "checks": _evaluate_checks(contract, numerators, len(rows)),
         "event_date_max": max(row["execution_date"] for row in rows).isoformat(),
         "event_date_min": min(row["execution_date"] for row in rows).isoformat(),
         "identity_binding_counts": _binding_counts(rows),
@@ -1028,6 +1114,8 @@ def _split_qa_summary(
 def _dividend_qa_summary(
     rows: list[dict[str, object]],
     inventory: CorporateActionSourceInventory,
+    *,
+    contract=DIVIDEND_EVENT_CONTRACT,
 ) -> dict[str, object]:
     keys = [(row["provider_event_id"], row["event_version_id"]) for row in rows]
     selected_counts = Counter(
@@ -1069,6 +1157,7 @@ def _dividend_qa_summary(
                 bool(row["selected_for_adjustment"])
                 and bool(row["research_identity_eligible"])
                 and row["currency"] == "USD"
+                and _economic_candidate_allowed(row, daily=contract is DAILY_DIVIDEND_CONTRACT)
             )
             for row in rows
         ),
@@ -1105,7 +1194,7 @@ def _dividend_qa_summary(
         "cash_basis_counts": dict(
             sorted(Counter(str(row["cash_basis_status"]) for row in rows).items())
         ),
-        "checks": _evaluate_checks(DIVIDEND_EVENT_CONTRACT, numerators, len(rows)),
+        "checks": _evaluate_checks(contract, numerators, len(rows)),
         "currency_counts": dict(sorted(Counter(str(row["currency"]) for row in rows).items())),
         "distribution_type_counts": dict(
             sorted(Counter(str(row["distribution_type"]) for row in rows).items())
@@ -1121,6 +1210,14 @@ def _dividend_qa_summary(
         "source_manifest_count": len(inventory.manifests),
         "source_observation_count": inventory.row_count,
     }
+
+
+def _economic_candidate_allowed(row: Mapping[str, object], *, daily: bool) -> bool:
+    return not daily or (
+        row["adjustment_binding_status"] in ADJUSTMENT_READY
+        and row["economic_event_id"] is not None
+        and row["identity_available_session"] is not None
+    )
 
 
 def _evaluate_checks(contract, numerators: Mapping[str, int], denominator: int):
