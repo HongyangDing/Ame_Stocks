@@ -33,6 +33,7 @@ from ame_stocks_api.silver.incremental_i3_migration_io import (
 )
 from ame_stocks_api.silver.incremental_i3_production_contract import (
     I3ProductionCompletion,
+    I3ProductionDatasetIndex,
     I3ProductionDeepVerificationAttestation,
     I3ProductionOutputSet,
     I3ProductionRunKind,
@@ -181,6 +182,7 @@ class S75CompletionResult:
     sentinel_artifact: ArtifactPin
     reused: bool
     external_figi_resolution: ExternalFigiResolutionRelease | None = None
+    universe_index: I3ProductionDatasetIndex | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,10 +233,7 @@ def stage_s75_completion(
     )
     document = _marker_document(config_artifact, config, authority, summary)
     content = _canonical(document)
-    immutable_relative = (
-        f"{_CONTROL_ROOT}/completions/session_date={summary.terminal_session.isoformat()}/"
-        f"marker_id={document['marker_id']}/manifest.json"
-    )
+    immutable_relative = s75_immutable_marker_path(summary.terminal_session, document["marker_id"])
     _write(root, immutable_relative, content)
     sentinel_path = safe_relative_path(root, S75_CURRENT_MARKER_PATH)
     reused = sentinel_path.is_file() and sentinel_path.read_bytes() == content
@@ -248,6 +247,14 @@ def stage_s75_completion(
         sentinel_artifact=sentinel,
         reused=reused,
         external_figi_resolution=external_release,
+        universe_index=authority.output_set.table_outputs[-1].dataset_index,
+    )
+
+
+def s75_immutable_marker_path(session: date, marker_id: str) -> str:
+    return (
+        f"{_CONTROL_ROOT}/completions/session_date={session.isoformat()}/"
+        f"marker_id={marker_id}/manifest.json"
     )
 
 
@@ -258,8 +265,6 @@ def verify_s75_completion(
     """Recheck factor invariants from the pinned DELTA and target partition."""
 
     root = data_root.expanduser().resolve()
-    if sentinel_artifact.path != S75_CURRENT_MARKER_PATH:
-        raise S75CompletionRuntimeError("S7.5 completion marker path differs")
     marker_value = _read_canonical(root, sentinel_artifact, "S7.5 completion marker")
     legacy_fields = {
         "artifact_type",
@@ -300,6 +305,11 @@ def verify_s75_completion(
     expected = _marker_document(config_artifact, config, authority, summary)
     if marker != expected:
         raise S75CompletionRuntimeError("S7.5 completion marker does not reproduce")
+    if sentinel_artifact.path not in (
+        S75_CURRENT_MARKER_PATH,
+        s75_immutable_marker_path(summary.terminal_session, expected["marker_id"]),
+    ):
+        raise S75CompletionRuntimeError("S7.5 completion marker path differs")
     return S75CompletionResult(
         config=config,
         config_artifact=config_artifact,
@@ -309,6 +319,7 @@ def verify_s75_completion(
         sentinel_artifact=sentinel_artifact,
         reused=True,
         external_figi_resolution=external_release,
+        universe_index=authority.output_set.table_outputs[-1].dataset_index,
     )
 
 

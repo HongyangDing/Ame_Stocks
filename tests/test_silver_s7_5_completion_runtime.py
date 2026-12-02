@@ -136,6 +136,10 @@ def test_factor_ready_completion_uses_only_delta_and_target_partition(
 
     replay = runtime.verify_s75_completion(tmp_path, result.sentinel_artifact)
     assert replay.summary == result.summary
+    frozen_pin = replace(result.sentinel_artifact, path=immutable.relative_to(tmp_path).as_posix())
+    assert runtime.verify_s75_completion(tmp_path, frozen_pin).universe_index == (
+        result.universe_index
+    )
     repeated = runtime.stage_s75_completion(tmp_path, config_pin)
     assert repeated.reused is True
 

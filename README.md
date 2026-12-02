@@ -70,7 +70,7 @@ unadjusted Day Flat File bars factor-ready**:
   date/currency/identity findings remain nonblocking diagnostics, and independent exact replay passed.
   Atomic release `f3f6df50d6234759da08c8851be755d2fca2ab503734b5476abc286bbc1bdd4a`
   is exposed by `S9_S10_COMPLETE.json` with state `factor_ready_for_s11`.
-- S11 published all 24,468,470 Day Flat File source rows in 2,513 content-addressed daily
+- The S11 v1 release preserved all 24,468,470 Day Flat File source rows in 2,513 daily
   partitions from 2016-07-11 through 2026-07-09. Exact S7.5 aliases identify 18,073,620 rows and
   18,073,154 pass the conditional research-bar key. All Critical QA checks are zero; 6,394,850
   unresolved rows, 29 known provider timestamp anomalies, and 452 rows in 226 raw asset-collision
@@ -157,11 +157,11 @@ the formal remote S8 release is factor-ready and future source additions use the
 release preserves provider revisions and unresolved events, calculates split event ratios
 independently, and exposes only exact-identity USD cash events as S15 total-return candidates.
 S11 uses the single `ame-silver-day-bars build` entry point documented in
-[docs/silver-s11-day-bars.md](docs/silver-s11-day-bars.md). It preserves every provider row in one
-unadjusted table, reuses unchanged content-addressed daily partitions during future data updates,
-and exposes only canonical, source-valid, collision-free rows through
-`s11_research_bar_eligible`; this remains a necessary identity-and-bar condition rather than final
-tradability. S12 has not started.
+[docs/silver-s11-day-bars.md](docs/silver-s11-day-bars.md). The v2 builder uses same-session S7.5
+memberships and scoped external FIGI evidence, fixes availability at publication, and reads data
+only for new or affected sessions during an update. It publishes under a separate v2 pointer.
+Both versions can be read or verified by release ID. Strategy eligibility also applies security,
+liquidity, and entitlement rules.
 For S4, the approved schemas are loaded by
 [asset_contract.py](backend/ame_stocks_api/silver/asset_contract.py); the manifest-bound reader and
 session-bounded pure transform live in

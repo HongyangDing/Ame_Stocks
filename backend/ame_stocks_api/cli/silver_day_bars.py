@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import date
 from pathlib import Path
 
-from ame_stocks_api.silver.s11_day_bars import (
-    S11DayBarError,
+import pyarrow as pa
+
+from ame_stocks_api.artifacts import ArtifactError
+from ame_stocks_api.silver.contracts import SilverContractError
+from ame_stocks_api.silver.incremental_s75_completion_runtime import S75CompletionRuntimeError
+from ame_stocks_api.silver.s11_daily_release import (
     build_s11_day_bars,
     verify_s11_day_bars,
 )
+from ame_stocks_api.silver.s11_day_bars import S11DayBarError
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -19,9 +25,15 @@ def build_parser() -> argparse.ArgumentParser:
         description="Build or deeply verify the partitioned S11 unadjusted daily-bar release.",
     )
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("build", "verify"):
-        command = commands.add_parser(action)
-        command.add_argument("--data-root", type=Path, required=True)
+    build = commands.add_parser("build")
+    build.add_argument("--data-root", type=Path, required=True)
+    build.add_argument("--through", type=date.fromisoformat, help="Expected last XNYS session.")
+    build.add_argument("--workers", type=int, default=1, help="Workers for changed sessions.")
+    verify = commands.add_parser("verify")
+    verify.add_argument("--data-root", type=Path, required=True)
+    verify.add_argument("--release-id")
+    verify.add_argument("--session", type=date.fromisoformat, action="append")
+    verify.add_argument("--structure-only", action="store_true")
     return parser
 
 
@@ -30,11 +42,30 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     try:
         result = (
-            build_s11_day_bars(arguments.data_root)
+            build_s11_day_bars(
+                arguments.data_root,
+                through=arguments.through,
+                workers=arguments.workers,
+            )
             if arguments.action == "build"
-            else verify_s11_day_bars(arguments.data_root)
+            else verify_s11_day_bars(
+                arguments.data_root,
+                release_id=arguments.release_id,
+                sessions=frozenset(arguments.session) if arguments.session else None,
+                deep=not arguments.structure_only,
+            )
         )
-    except (S11DayBarError, OSError, TypeError, ValueError) as exc:
+    except (
+        ArtifactError,
+        KeyError,
+        OSError,
+        pa.ArrowException,
+        S11DayBarError,
+        S75CompletionRuntimeError,
+        SilverContractError,
+        TypeError,
+        ValueError,
+    ) as exc:
         parser.exit(2, f"ame-silver-day-bars: {exc}\n")
     partitions = result.partitions
     print(
@@ -44,7 +75,9 @@ def main(argv: list[str] | None = None) -> int:
                 "first_partition": partitions[0].release_dict(),
                 "input_set_id": result.input_set_id,
                 "last_partition": partitions[-1].release_dict(),
-                "marker_artifact": result.marker_artifact.to_dict(),
+                "marker_artifact": result.marker_artifact.to_dict()
+                if result.marker_artifact
+                else None,
                 "partition_count": len(partitions),
                 "release_artifact": result.release_artifact.to_dict(),
                 "release_id": result.release_id,

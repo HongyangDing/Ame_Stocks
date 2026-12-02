@@ -1,154 +1,65 @@
 # S11 unadjusted Day Flat File bars
 
-S11 把 Massive `day_aggregates` Bronze 转成按交易日分区的未复权日行情。它只负责保存 provider
-观察、解码时间戳并连接 S7.5 身份；不会应用 S9/S10 公司行动、不会覆盖 S12 REST 日线，也不会
-启动 S12 或 S15。
+S11 将 Massive `day_aggregates` 转成未复权日行情。Flat Day、REST Daily 和分钟派生行情各自保留
+来源与口径。拆股和股息由 S15 接入。
 
-## 单一运行入口
+## 运行与读取
 
 ```bash
-ame-silver-day-bars build --data-root <data-root>
+ame-silver-day-bars build --data-root <data-root> --through YYYY-MM-DD
 ame-silver-day-bars verify --data-root <data-root>
+ame-silver-day-bars verify --data-root <data-root> --release-id <id> --session YYYY-MM-DD
 ```
 
-`build` 验证全部 Day Flat File manifest、gzip SHA 和固定 S7.5 marker，然后逐日生成或复用内容寻址
-Parquet。`verify` 再从 release 固定的旧源和旧身份快照逐日重建，逐值比较，不需要 preview、Full、
-Publish 或额外审批链。
+`--through` 固定预期末日，缺少该日 Bronze 时构建报错。省略它时，构建覆盖现有日期和已发布历史
+范围。所选窗口必须恰好包含全部 XNYS 交易日，每日源文件至少有一条记录。
+`verify` 默认逐值重放，可用 `--session` 限定日期，也可用 `--structure-only` 检查固定的文件和 schema。
 
-完成标记位于：
+v2 的发布指针位于 `manifests/silver/s11/provider_day_flat_v2/S11_DAY_BARS_COMPLETE.json`。
+每次发布有一份不可变 manifest，指向 `silver/schema=v2/market/provider_day_flat` 下按交易日分区的
+Parquet。研究读取使用 `s11_daily_release.open_s11_day_bars` 打开一次 manifest，再用
+`read(session)` 读取所选日期。可传 `release_id` 或固定的 `release_artifact` 选版本。
+历史 v1 可按原 release ID 读取和验证。
+省略版本时先选已完成的 v2，再选 v1。
 
-```text
-manifests/silver/s11/provider_day_flat/S11_DAY_BARS_COMPLETE.json
-```
+## 按交易日绑定身份
 
-成功状态为 `factor_ready_for_s12`，同时保留 `s12_started=false`。
+取固定 S7.5 release 的同日 `universe_daily`，按原始 ticker 精确匹配。
+原生合格行使用该日记录的 `asset_id`、`alias_segment_id`、`alias_resolution_version_id`
+与证据可用日。注册表冲突行进入未决；缺行、证据不合格或尚未覆盖的日期也保留原行情。
+已核准的外部 FIGI 补全从绑定交易日起生效。绑定日校验原 membership 分区及源记录；
+以后日期须继续命中同一 ticker、MIC 和 CIK，并且原生 FIGI 与 canonical 身份仍缺失。
+该路径以 `external_figi_attempt_id` 关联证据，原生 alias 字段留空。
 
-## 分区与增量更新
+`s11_research_bar_eligible` 要求原始时间戳为该日美东午夜、OHLCV 与笔数合理、源 ticker 键唯一、
+身份链接完整，且同日 `asset_id` 唯一。同一资产出现多条行情时整组隔离。
+`active_cs_membership` 用于报告活跃普通股的行情覆盖。普通策略池还需应用临时证券和权益规则，
+ANABV 的独立身份在这一层照常保留。
 
-物理布局是：
+## 日常增量
 
-```text
-silver/schema=v1/market/provider_day_flat/
-  session_date=YYYY-MM-DD/
-    partition_id=<source-and-identity-content-id>/bars.parquet
-```
+首次 v2 构建为历史行情建立新的日身份基线。以后 `build` 根据上一版不可变 manifest、日期范围和
+当日身份输入决定是否复用。旧日记录先核对文件状态；状态变化时用上一版 SHA 验证，哈希不一致会
+停止。源 manifest 与每日身份输入均未变时，旧日 gzip、身份分区和 Parquet 内容无需重新读取。
+S7.5 向前追加的一般 alias 续期保留旧日身份分区，因此只处理新日。历史某日身份或源输入更新时，
+只重建受影响日期。无变更时返回相同 release。
+较大的历史构建可以用 `--workers` 并行处理日期，日常更新默认单进程。
 
-每个交易日只有一个当前 release 选中的 `bars.parquet`。`partition_id` 同时绑定：
+构建采用单写进程和原子 current 指针。读者先固定 manifest，再选择具体日期的 artifact，并验证其
+SHA。全量结构验证和逐值重放可独立执行。
 
-- exact Bronze manifest 与 gzip artifact；
-- 当日源 ticker 实际命中的 S7.5 alias slice；
-- schema contract 与转换算法。
+## 时间、异常与验证
 
-新增 Bronze 日期后仍执行同一条 `build`。程序会顺序扫描输入，但已有日期只要源对象和实际相关
-identity slice 未变，就复用原分区，不重写、复制或重新发布历史 Parquet。身份快照增加未来日期时，
-与旧日无关的 alias 变化不会改变旧分区 ID。中断前已经原子写完的内容寻址分区也能在下一次安全
-复用；`.tmp` 文件由写入器清理。
+`source_window_start_ns` 保存原始时间锚，`source_archive_available_session` 保存项目归档可用日，
+`identity_available_session` 保存同日 membership 和证据可用日。项目发布可用日从分区完成后的
+发布时间、归档和身份证据共同确定。严格 as-known 读取应提供 `as_of_session`。复盘整天行情时，
+发布可用日最早落在该行情日之后的交易日。
 
-S11 release 不把 S9/S10 事件作为行情分区输入。未复权 bar 不应因公司行动快照更新而被全量重建；
-S15 才会明确绑定 S9/S10 和 S11。
+原始行键为 `session_date:source_sha256:source_row_ordinal`。构建用解析的源记录数对比输出行数。
+数值解析失败或非有限值在 Silver 用 null 和 QA 标记表示，原文可从固定的 gzip 源行定位。
+2019-08-12 那 29 行保留原始时间戳并排除出研究子集。
 
-## 一张表保留 source 与研究子集
-
-每个 Parquet 保留该 gzip CSV 的全部 source row，并以
-`session_date:source_sha256:source_row_ordinal` 形成稳定 `source_record_id`。没有另写一份几乎重复的
-quarantine Parquet，因此不会把 2,513 个自然分区膨胀成两套文件。
-
-正式 source-row 主键是 `source_record_id`。只有满足
-`s11_research_bar_eligible=true` 的条件子集才具有研究键 `(session_date, asset_id)`，且这个条件键被
-强制唯一。未解析证券、provider 异常和碰撞行仍保留原 OHLCV、ticker、timestamp 与 QA flags，
-但不能进入研究子集。
-
-```text
-s11_research_bar_eligible
-  = canonical_midnight_et
-  AND market_values_valid
-  AND source_ticker_key_unique
-  AND research_identity_eligible
-  AND asset_session_key_unique
-```
-
-这仍然只是行情与身份层的必要条件，不是最终交易资格：
-
-```text
-final_tradability_eligible
-  = s11_research_bar_eligible
-  AND security_type_policy
-  AND price/liquidity availability
-  AND entitlement/corporate-action policy
-  AND strategy-specific rules
-```
-
-所以 S11 不会因为当天有 bar 就推断 active，也不会因当天没有 bar 推断 delisting、强平或零收益。
-
-## 时间与 availability
-
-以下字段分开保存：
-
-- `source_window_start_ns`：provider 原始 Unix 纳秒，绝不修正；
-- `bar_start_utc`：由原值解码的 UTC instant；
-- `observed_session_date_et` / `observed_start_time_et`：同一 instant 的美东日期和时钟；
-- `session_date`：认证 manifest 声明的市场数据分区；
-- `source_capture_at_utc`：本项目实际抓取 Bronze 的时间；
-- `source_archive_available_session`：抓取后首个 XNYS open；
-- `identity_evidence_available_session`：S7.5 身份证据可用日。
-
-2026 年抓取时间不会回填成 2016–2026 年行情事件日期。历史研究可以使用被明确标记为回顾性归档的
-bar，但严格 as-known 模式必须读取 availability 字段，不能假装本项目当时已经持有这份档案。
-
-## 身份与碰撞
-
-Flat ticker 保持 provider 的大小写，不做 upper-case、标点或模糊归一化。只允许 ticker + session
-精确命中一个 S7.5 alias interval。状态包括：
-
-- `matched_s7_5_alias`；
-- `no_s7_5_alias`；
-- `ambiguous_s7_5_alias`；
-- `ineligible_s7_5_alias`；
-- `before_s7_5_coverage`；
-- `after_s7_5_cutoff`。
-
-若同日两个 source ticker 精确映射到同一 `asset_id`，两行都保留、都标记
-`same_session_asset_collision`、都令 `s11_research_bar_eligible=false`。程序不会按 ticker 排序、最新
-时间、流动性或多数规则自动选择一个。原始碰撞量作为 warning 报告，而
-`eligible_asset_collision_rows=0` 是 Critical 不变量。
-
-Day Flat File 包含 ETF、优先股、权证等 S7.5 CS 研究 bedrock 未必覆盖的品种。因此未解析 bar 是
-可解释的范围差异，不是自动的数据损坏；它们保留为 `identity_unresolved`，不会进入普通股票因子池。
-
-## 已知 provider 时间戳异常
-
-2019-08-12 有 29 行使用 2019-08-13 的美东午夜。S11：
-
-1. 原样保存错误的 `source_window_start_ns`；
-2. 将 `observed_session_date_et` 解码为 2019-08-13；
-3. 标记 `noncanonical_provider_timestamp` 与 `noncanonical_timestamp`；
-4. disposition 设为 `source_quality_quarantine`；
-5. 保证这 29 行不能成为 research bar。
-
-不会把时间戳静默改回 2019-08-12，也不会因为这 29 行阻断其余 2,400 多万行。
-
-## QA 阻断边界
-
-以下错误会阻断 release：
-
-- source row 没有被恰好保留一次；
-- XNYS 日期区间缺源或缺输出分区；
-- eligible 行缺失完整 asset/alias 外键；
-- eligible 行仍处于同日 asset collision；
-- eligible 行仍有 timestamp、OHLCV、transaction 或 source-key 质量问题。
-
-以下原始事实会计数、保留并 warning，但只要都已 fail closed 就不阻断全市场发布：
-
-- 非规范时间戳；
-- 无 S7.5 identity 的品种；
-- 原始 same-session asset collision；
-- OHLCV/transaction 异常；
-- 同一 source ticker 重复。
-
-这种划分保证“原始 collision 数量进入 review”与“任何 collision 都不能进入 eligible 子集”同时成立，
-不会按优先级自动消解，也不会让一条已隔离的 provider 异常拖垮整次构建。
-
-## 正式远程发布
+## v1 正式远程发布记录
 
 2026-09-01 的正式构建已完成，状态是 `factor_ready_for_s12`，并明确记录
 `s12_started=false`：
@@ -182,7 +93,5 @@ identity、asset collision 或 source-quality failure。Release 总状态为 `wa
 3. 2016-07-11、碰撞日 2016-08-09、29 行时间戳异常日 2019-08-12、末日 2026-07-09
    逐值重建并比较 source、S7.5 slice 和 Parquet，明确返回 exit 0、stderr 0。
 
-一次额外的全历史逐值 replay 已遍历全部日期且未输出 mismatch，但其 SSH channel 在进程结束后没有
-回收 exit status，因此不把它冒充为正式的 exit-0 证据；正式验收采用上面可复现、状态明确的结构
-全量验证和四个固定日期逐值验证。后续常规追加只需要运行同一个 `build`，无需重跑这次 43 分钟的
-历史写入，也无需生成 preview/approval 垃圾链。
+正式验收以全量结构验证和四个固定日期逐值验证的 exit 0 为准。另一轮全历史逐值 replay 遍历了全部
+日期，SSH channel 在远程进程结束后未返回 exit status。

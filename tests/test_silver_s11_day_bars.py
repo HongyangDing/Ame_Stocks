@@ -3,17 +3,23 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 from ame_stocks_api.cli import silver_day_bars as cli
 from ame_stocks_api.flatfiles.plan import FlatFileDataset, FlatFileObject
+from ame_stocks_api.silver import external_figi_resolution as figi
+from ame_stocks_api.silver import s11_daily_release as daily
 from ame_stocks_api.silver import s11_day_bars as day_bars
 from ame_stocks_api.silver.incremental_contract import ArtifactPin
+from ame_stocks_api.silver.incremental_i3_contract import I3_V2_CONTRACTS
+from ame_stocks_api.silver.incremental_i3_production_contract import I3ProductionPartitionPin
 from ame_stocks_api.silver.s8_ipos import AliasIdentityInterval, S75IdentitySnapshot
 from ame_stocks_api.silver.s11_day_bar_contract import PROVIDER_DAY_FLAT_CONTRACT
 from ame_stocks_api.silver.s11_day_bars import (
@@ -22,6 +28,7 @@ from ame_stocks_api.silver.s11_day_bars import (
     load_flat_day_source_inventory,
     verify_s11_day_bars,
 )
+from ame_stocks_api.silver.s75_daily_identity import DailyIdentitySnapshot
 
 CAPTURE = datetime(2026, 8, 20, 18, 0, tzinfo=UTC)
 NEW_YORK = ZoneInfo("America/New_York")
@@ -381,7 +388,8 @@ def test_cli_build_and_verify_emit_compact_release(
 ) -> None:
     session = date(2024, 6, 14)
     _write_flat_day(tmp_path, session, [_row("AAA", session)])
-    _patch_snapshot(monkeypatch, _snapshot(_alias("AAA")))
+    snapshot = _daily_snapshot(_write_membership(tmp_path, session, _daily_member("AAA")))
+    monkeypatch.setattr(daily, "load_daily_identity_snapshot", lambda *_args: snapshot)
 
     assert cli.main(["build", "--data-root", str(tmp_path)]) == 0
     built = json.loads(capsys.readouterr().out)
@@ -391,3 +399,290 @@ def test_cli_build_and_verify_emit_compact_release(
     assert cli.main(["verify", "--data-root", str(tmp_path)]) == 0
     verified = json.loads(capsys.readouterr().out)
     assert verified["release_id"] == built["release_id"]
+
+
+def _daily_member(
+    ticker: str, *, version: str = "original", eligible: bool = True, **changes
+) -> dict[str, object]:
+    alias = _alias(ticker, version_token=version)
+    return {
+        "ticker": ticker,
+        "type_code": "CS",
+        "active_on_date": True,
+        "backtest_identity_eligible": eligible,
+        "asset_id": alias.asset_id if eligible else None,
+        "canonical_composite_figi": alias.canonical_composite_figi if eligible else None,
+        "canonical_share_class_figi": None,
+        "share_class_id": None,
+        "alias_segment_id": alias.alias_segment_id if eligible else None,
+        "alias_resolution_version_id": alias.alias_resolution_version_id if eligible else None,
+        "asset_master_version_id": (
+            hashlib.sha256(ticker.encode()).hexdigest() if eligible else None
+        ),
+        "identity_evidence_available_session": date(2026, 8, 20),
+        "row_available_session": date(2026, 8, 21),
+        "observed_composite_figi": None,
+        "observed_share_class_figi": None,
+        "observed_cik_normalized": "0000000001",
+        "primary_exchange_mic": "XNAS",
+        "selected_source_record_id": hashlib.sha256(f"source:{ticker}".encode()).hexdigest(),
+        **changes,
+    }
+
+
+def _write_membership(
+    root: Path, session: date, *rows: dict[str, object], label: str = "native"
+) -> I3ProductionPartitionPin:
+    contract = I3_V2_CONTRACTS["universe_daily"]
+    schema = contract.arrow_schema
+    defaults = {
+        "string": "fixture",
+        "bool": False,
+        "date32[day]": session,
+        "int64": 0,
+        "double": 0.0,
+    }
+    base = {
+        field.name: ([] if pa.types.is_list(field.type) else defaults[str(field.type)])
+        for field in schema
+        if not field.nullable
+    }
+    table = pa.Table.from_pylist(
+        [{**base, **row, "session_date": session} for row in rows], schema=schema
+    )
+    relative = f"fixture/s7_5/{session}-{label}.parquet"
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(table, path)
+    content = path.read_bytes()
+    return I3ProductionPartitionPin(
+        session,
+        hashlib.sha256(relative.encode()).hexdigest(),
+        ArtifactPin(relative, hashlib.sha256(content).hexdigest(), len(content)),
+        len(rows),
+        contract.contract_id,
+        contract.schema_digest,
+        date(2026, 8, 21),
+    )
+
+
+def _daily_snapshot(*parts: I3ProductionPartitionPin, label: str = "base") -> DailyIdentitySnapshot:
+    return DailyIdentitySnapshot(
+        _pin(f"controls/{label}.json", label),
+        date(2026, 8, 21),
+        {part.session_date: part for part in parts},
+    )
+
+
+def test_daily_revision_only_rebuilds_its_date_and_old_releases_remain_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first_date, next_date = date(2024, 6, 14), date(2024, 6, 17)
+    first_manifest, first_gzip = _write_flat_day(tmp_path, first_date, [_row("AAA", first_date)])
+    _patch_snapshot(monkeypatch, _snapshot(_alias("AAA", version_token="terminal")))
+    old = build_s11_day_bars(tmp_path)
+    legacy_marker = tmp_path / old.marker_artifact.path
+    old_bytes = legacy_marker.read_bytes()
+    first_identity = _daily_member("AAA", version="same-day")
+    first_pin = _write_membership(tmp_path, first_date, first_identity)
+    base = _daily_snapshot(first_pin)
+    current = base
+    snapshots = {base.marker: base}
+
+    def load(_root, marker=None):
+        return snapshots[marker] if marker is not None else current
+
+    monkeypatch.setattr(daily, "load_daily_identity_snapshot", load)
+    initial = daily.build_s11_day_bars(tmp_path, workers=2)
+    data = daily.read_s11_day_partition(tmp_path, first_date).to_pylist()[0]
+    assert data["alias_resolution_version_id"] == first_identity["alias_resolution_version_id"]
+    assert data["identity_link_status"] == "matched_s7_5_daily"
+    assert data["identity_available_session"] == date(2026, 8, 21)
+    path = tmp_path / initial.partitions[0].artifact.path
+    previous_sha = initial.partitions[0].artifact.sha256
+    _write_flat_day(tmp_path, next_date, [_row("AAA", next_date)])
+    second = _write_membership(tmp_path, next_date, _daily_member("AAA", version="successor"))
+    current = _daily_snapshot(first_pin, second, label="append")
+    snapshots[current.marker] = current
+    original_open = Path.open
+    original_parse = day_bars._read_source_rows
+    historical_paths = {first_manifest, first_gzip, path, tmp_path / first_pin.artifact.path}
+
+    def guard(path_arg, *_args, **_kwargs):
+        assert path_arg not in historical_paths
+        return original_open(path_arg, *_args, **_kwargs)
+
+    def read_source(root, source, **kwargs):
+        assert source.session_date == next_date
+        return original_parse(root, source, **kwargs)
+
+    with monkeypatch.context() as context:
+        context.setattr(Path, "open", guard)
+        context.setattr(day_bars, "_read_source_rows", read_source)
+        appended = daily.build_s11_day_bars(tmp_path)
+        repeated = daily.build_s11_day_bars(tmp_path)
+    assert appended.partitions[0].artifact.sha256 == previous_sha
+    assert [part.reused for part in appended.partitions] == [True, False]
+    assert repeated.reused and repeated.release_id == appended.release_id
+    opened = daily.open_s11_day_bars(tmp_path, release_artifact=appended.release_artifact)
+
+    corrected = _write_membership(
+        tmp_path, next_date, _daily_member("AAA", version="corrected"), label="correction",
+    )
+    current = _daily_snapshot(first_pin, corrected, label="correction")
+    snapshots[current.marker] = current
+    with monkeypatch.context() as context:
+        context.setattr(Path, "open", guard)
+        context.setattr(day_bars, "_read_source_rows", read_source)
+        revised = daily.build_s11_day_bars(tmp_path)
+    assert [part.reused for part in revised.partitions] == [True, False]
+    assert revised.partitions[1].artifact != appended.partitions[1].artifact
+    assert opened.read(next_date)["alias_resolution_version_id"][0].as_py() == (
+        _daily_member("AAA", version="successor")["alias_resolution_version_id"]
+    )
+    assert daily.verify_s11_day_bars(tmp_path).release_id == revised.release_id
+    assert daily.verify_s11_day_bars(tmp_path, release_id=appended.release_id).release_id == (
+        appended.release_id
+    )
+    historical = daily.read_s11_day_partition(tmp_path, first_date, release_id=old.release_id)
+    assert historical.num_rows == 1
+    assert legacy_marker.read_bytes() == old_bytes
+
+
+@pytest.mark.parametrize("modified", ["bronze", "parquet"])
+def test_daily_append_refuses_same_size_change_to_reused_artifact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, modified: str,
+) -> None:
+    session, next_session = date(2024, 6, 14), date(2024, 6, 17)
+    _, source = _write_flat_day(tmp_path, session, [_row("AAA", session)])
+    first = _write_membership(tmp_path, session, _daily_member("AAA"))
+    second = _write_membership(tmp_path, next_session, _daily_member("AAA"))
+    snapshot = _daily_snapshot(first, second)
+    monkeypatch.setattr(daily, "load_daily_identity_snapshot", lambda *_args: snapshot)
+    initial = daily.build_s11_day_bars(tmp_path)
+    path = source if modified == "bronze" else tmp_path / initial.partitions[0].artifact.path
+    content = bytearray(path.read_bytes())
+    content[len(content) // 2] ^= 1
+    path.chmod(0o644)
+    path.write_bytes(content)
+    _write_flat_day(tmp_path, next_session, [_row("AAA", next_session)])
+    with pytest.raises(S11DayBarError, match="differs from published pin"):
+        daily.build_s11_day_bars(tmp_path)
+    current, _ = daily._select_release(tmp_path, None)
+    assert current == initial.release_artifact
+
+
+def test_external_figi_requires_binding_date_exact_membership_and_availability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    a, b, c = date(2024, 6, 14), date(2024, 6, 17), date(2024, 6, 18)
+    member = _daily_member("AAA", eligible=False)
+    base = _write_membership(tmp_path, a, member)
+    target = _write_membership(tmp_path, b, member)
+    recycled = _write_membership(tmp_path, c, {**member, "observed_cik_normalized": "0000000002"})
+    attempt = figi.ExternalFigiResolutionAttempt(
+        resolution_key_id=figi.external_figi_resolution_key(
+            ticker="AAA", primary_exchange_mic="XNAS", observed_cik_normalized="0000000001",
+        ),
+        source_partition=target.artifact,
+        source_partition_row_count=1,
+        source_session=b,
+        source_record_id=member["selected_source_record_id"],
+        ticker="AAA",
+        primary_exchange_mic="XNAS",
+        observed_cik_normalized="0000000001",
+        evidence_artifact=_pin("fixture/openfigi.json", "openfigi"),
+        evidence_id="a" * 64,
+        batch_index=0,
+        job_index=0,
+        disposition="resolved_unique_corroborated",
+        canonical_composite_figi="BBG000000001",
+        canonical_share_class_figi="BBG000000002",
+        canonical_asset_id=figi.canonical_asset_id("BBG000000001"),
+        canonical_share_class_id=figi.canonical_share_class_id("BBG000000002"),
+        evidence_available_session=date(2026, 8, 20),
+    )
+    native = _daily_snapshot(base, target, recycled)
+    snapshot = replace(
+        native, completion_available_session=date(2026, 8, 24),
+        external_available_session=date(2026, 8, 24),
+        attempts=((attempt.attempt_id, attempt),),
+    )
+    assert native.bind(a).digest == snapshot.bind(a).digest
+    for session in (a, b, c):
+        _write_flat_day(tmp_path, session, [_row("AAA", session)])
+    monkeypatch.setattr(daily, "load_daily_identity_snapshot", lambda *_args: snapshot)
+    result = daily.build_s11_day_bars(tmp_path)
+    rows = [daily.read_s11_day_partition(tmp_path, day).to_pylist()[0] for day in (a, b, c)]
+    assert [row["s11_research_bar_eligible"] for row in rows] == [False, True, False]
+    assert rows[1]["external_figi_attempt_id"] == attempt.attempt_id
+    assert rows[1]["alias_resolution_version_id"] is None
+    assert rows[1]["identity_available_session"] == date(2026, 8, 24)
+    assert result.summary["metrics"]["external_figi_identity_rows"] == 1
+    assert result.summary["metrics"]["active_cs_source_bar_rows"] == 3
+    assert result.summary["metrics"]["active_cs_research_bar_rows"] == 1
+    assert daily.verify_s11_day_bars(tmp_path).release_id == result.release_id
+
+
+@pytest.mark.parametrize(
+    ("kind", "message"),
+    [("weekend", "coverage differs"), ("empty", "empty S11 source"), ("tail", "coverage differs")],
+)
+def test_daily_build_rejects_non_session_empty_and_missing_tail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, message: str,
+) -> None:
+    session = date(2024, 6, 14)
+    _write_flat_day(tmp_path, session, [] if kind == "empty" else [_row("AAA", session)])
+    if kind == "weekend":
+        _write_flat_day(tmp_path, date(2024, 6, 15), [])
+    snapshot = _daily_snapshot(_write_membership(tmp_path, session, _daily_member("AAA")))
+    monkeypatch.setattr(daily, "load_daily_identity_snapshot", lambda *_args: snapshot)
+    through = date(2024, 6, 17) if kind == "tail" else None
+    with pytest.raises(S11DayBarError, match=message):
+        daily.build_s11_day_bars(tmp_path, through=through)
+    assert not (tmp_path / daily.CURRENT_MARKER_PATH).exists()
+
+
+def test_publication_clock_is_read_after_materialization_and_bad_numbers_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = date(2024, 6, 14)
+    _write_flat_day(
+        tmp_path, session, [
+            {**_row("AAA", session), "close": "NaN"},
+            {**_row("BBB", session), "transactions": "not-an-integer"},
+        ],
+    )
+    snapshot = _daily_snapshot(
+        _write_membership(tmp_path, session, _daily_member("AAA"), _daily_member("BBB")),
+    )
+    monkeypatch.setattr(daily, "load_daily_identity_snapshot", lambda *_args: snapshot)
+    instant = datetime(2026, 9, 1, 13, 20, tzinfo=UTC)
+    after_open = datetime(2026, 9, 1, 13, 40, tzinfo=UTC)
+    materialize = daily.materialize_daily_partition
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, _tz=None):
+            return instant
+
+    def delayed(*args):
+        nonlocal instant
+        table = materialize(*args)
+        instant = after_open
+        return table
+
+    monkeypatch.setattr(daily, "datetime", Clock)
+    monkeypatch.setattr(daily, "materialize_daily_partition", delayed)
+    result = daily.build_s11_day_bars(tmp_path)
+    release = json.loads((tmp_path / result.release_artifact.path).read_text())
+    assert release["published_at_utc"] == after_open.isoformat()
+    assert release["release_available_session"] == "2026-09-02"
+    with pytest.raises(S11DayBarError, match="not available"):
+        daily.read_s11_day_partition(tmp_path, session, as_of_session=date(2026, 9, 1))
+    replay = daily.read_s11_day_partition(tmp_path, session, as_of_session=date(2026, 9, 2))
+    rows = replay.to_pylist()
+    assert rows[0]["close"] is None and "nonfinite_value" in rows[0]["qa_flags"]
+    assert rows[1]["transactions"] is None and "invalid_numeric_literal" in rows[1]["qa_flags"]
+    assert all(row["row_disposition"] == "source_quality_quarantine" for row in rows)
+    assert daily.verify_s11_day_bars(tmp_path).release_id == result.release_id
