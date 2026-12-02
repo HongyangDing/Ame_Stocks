@@ -77,6 +77,11 @@ unadjusted Day Flat File bars factor-ready**:
   groups remain visible but fail closed. Release
   `508611223c68282f68a8eea08a4266588dd85e4228a87f114289e8d09b802e81` is exposed by
   `S11_DAY_BARS_COMPLETE.json` with state `factor_ready_for_s12` and `s12_started=false`.
+- S11 v2 published the same 2,513 sessions with same-session S7.5 identity and 18,073,154
+  research-eligible bars. Release
+  `09b697840c5318d3a355d0eee4f54f11175f127aaadf89a9fbb40be042fcc6f7` is the date-bound
+  baseline for subsequent market data stages. Its completion marker is under
+  `manifests/silver/s11/provider_day_flat_v2/`.
 
 The final strict full audit is
 `/mnt/HC_Volume_106309665/american_stocks/manifests/audits/bronze/full-2026-07-12-v9.json`
